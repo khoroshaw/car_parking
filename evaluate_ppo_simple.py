@@ -1,0 +1,165 @@
+import numpy as np
+import torch
+import matplotlib.pyplot as plt
+from matplotlib.patches import Polygon
+
+from ParkingEnv import ParkingEnv
+from networks import PolicyNet
+
+# ========================= Configuration =========================
+
+env = ParkingEnv(
+    parkSize=5,
+    wheelbase=0.8,
+    carWidth=0.5,
+    carHeight=1.0,
+    velMin=-1,
+    velMax=1,
+    delMin=-1,
+    delMax=1,
+    accMin=-1,
+    accMax=1,
+    omgMin=-1,
+    omgMax=1,
+    timestep=0.1,
+    gamma=0.9,
+)
+
+MODEL_PATH = "./checkpoints/checkpoint_latest.pt"  # Change to your saved model path
+HIDDEN_DIM = 128  # Must match the value used during training
+NUM_EPISODES = 5
+MAX_STEPS = 3000
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+# ========================= Load trained PPO actor =========================
+
+obs, _ = env.reset()
+state_dim = len(np.concatenate([v.flatten() for v in obs.values()]))
+action_dim = env.action_space.shape[0]
+
+actor = PolicyNet(state_dim, HIDDEN_DIM, action_dim).to(DEVICE)
+
+checkpoint = torch.load(MODEL_PATH, map_location=DEVICE, weights_only=True)
+actor.load_state_dict(checkpoint["actor_state_dict"])
+actor.eval()
+
+
+# ========================= Visualization =========================
+
+fig, ax = plt.subplots(figsize=(7, 7))
+ax.set_xlim(0, env.parkSize)
+ax.set_ylim(0, env.parkSize)
+ax.set_aspect("equal")
+ax.set_xlabel("x")
+ax.set_ylabel("y")
+ax.grid(True)
+
+target_patch = Polygon(
+    np.zeros((4, 2)), closed=True, color="green", alpha=0.3, label="Target"
+)
+obs1_patch = Polygon(np.zeros((4, 2)), closed=True, color="gray", label="Obstacle cars")
+obs2_patch = Polygon(np.zeros((4, 2)), closed=True, color="gray")
+car_patch = Polygon(
+    np.zeros((4, 2)), closed=True, color="royalblue", label="Controlled car"
+)
+
+ax.add_patch(target_patch)
+ax.add_patch(obs1_patch)
+ax.add_patch(obs2_patch)
+ax.add_patch(car_patch)
+
+status_text = ax.text(0.02, 0.98, "", transform=ax.transAxes, va="top")
+ax.legend(loc="lower right")
+
+
+def update_visualization(episode, step, episode_return, action):
+    # Target parking space
+    local_vertices = np.array(
+        [
+            [env.carHeight / 2, env.carWidth / 2],
+            [-env.carHeight / 2, env.carWidth / 2],
+            [-env.carHeight / 2, -env.carWidth / 2],
+            [env.carHeight / 2, -env.carWidth / 2],
+        ]
+    )
+    rotation = np.array(
+        [
+            [np.cos(env.targetTheta), -np.sin(env.targetTheta)],
+            [np.sin(env.targetTheta), np.cos(env.targetTheta)],
+        ]
+    )
+    target_vertices = local_vertices @ rotation.T + env.targetLoc.reshape(1, 2)
+
+    target_patch.set_xy(target_vertices)
+    obs1_patch.set_xy(env.fourVertObs1.T)
+    obs2_patch.set_xy(env.fourVertObs2.T)
+    car_patch.set_xy(env.fourVert.T)
+
+    status_text.set_text(
+        f"Episode: {episode}\n"
+        f"Step: {step}\n"
+        f"Return: {episode_return:.2f}\n"
+        f"Velocity: {env.vel:.2f}\n"
+        f"Action: [{action[0]:.2f}, {action[1]:.2f}]"
+    )
+
+    fig.canvas.draw_idle()
+    plt.pause(0.001)
+
+
+# ========================= Evaluate PPO =========================
+
+episode_returns = []
+success_count = 0
+
+plt.ion()
+
+for episode in range(1, NUM_EPISODES + 1):
+    obs, _ = env.reset()
+    episode_return = 0.0
+
+    for step in range(1, MAX_STEPS + 1):
+
+        # Convert observation dictionary into a 1D tensor
+        state = np.concatenate([v.flatten() for v in obs.values()])
+        state = torch.tensor(state, dtype=torch.float32).unsqueeze(0).to(DEVICE)
+
+        # Deterministic action: use the mean of the policy distribution
+        with torch.no_grad():
+            mean, _ = actor(state)
+            action = torch.tanh(mean).squeeze(0).cpu().numpy()
+
+        obs, reward, terminated, truncated, info = env.step(action)
+        episode_return += reward
+
+        update_visualization(episode, step, episode_return, action)
+
+        if terminated or truncated:
+            break
+
+    success = info.get("rew_success", 0) > 0
+    success_count += int(success)
+    episode_returns.append(episode_return)
+
+    if success:
+        result = "Success"
+    elif info.get("rew_collision", 0) < 0:
+        result = "Collision"
+    else:
+        result = "Truncated / time limit"
+
+    print(
+        f"Episode {episode}: "
+        f"Return = {episode_return:.2f}, "
+        f"Steps = {step}, "
+        f"Result = {result}"
+    )
+
+print("\nEvaluation finished.")
+print(f"Average return: {np.mean(episode_returns):.2f}")
+print(f"Success rate: {success_count}/{NUM_EPISODES}")
+
+env.close()
+plt.ioff()
+plt.show()
