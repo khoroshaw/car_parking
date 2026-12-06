@@ -27,7 +27,7 @@ env = ParkingEnv(
 
 MODEL_PATH = "./checkpoints/checkpoint_latest.pt"  # Change to your saved model path
 HIDDEN_DIM = 512  # Must match the value used during training
-NUM_EPISODES = 5
+NUM_EPISODES = 20
 MAX_STEPS = 1000
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 

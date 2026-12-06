@@ -463,7 +463,7 @@ class ParkingEnv(gym.Env):
         # if rand_num % 2 == 0:  # 倒车入库
         #     # 目标位置与朝向
         #     self.targetLoc = np.array(
-        #         [self.parkSize / 2, self.carHeight / 2], dtype=np.float64
+        #         [self.parkSize / 2, self.carHeight / 2 + 0.1], dtype=np.float64
         #     ).reshape((2, 1))
         #     self.targetTheta = np.pi / 2
 
@@ -508,7 +508,7 @@ class ParkingEnv(gym.Env):
 
         # 目标位置与朝向，先测试倒车入库--------------------------------------
         self.targetLoc = np.array(
-            [self.parkSize / 2, self.carHeight / 2], dtype=np.float64
+            [self.parkSize / 2, self.carHeight / 2 + 0.1], dtype=np.float64
         ).reshape((2, 1))
         self.targetTheta = np.pi / 2
 
@@ -519,8 +519,13 @@ class ParkingEnv(gym.Env):
         self.obs2Loc = np.array(
             [self.parkSize / 2 + self.carWidth, self.carHeight / 2 + 0.1]
         ).reshape((2, 1))
-        self.obs1Loc[0] -= self.np_random.random() * self.carWidth
-        self.obs2Loc[0] += self.np_random.random() * self.carWidth
+        # 车距拉大些
+        self.obs1Loc[0] -= (
+            self.np_random.random() * self.carWidth / 2 + self.carWidth / 2
+        )
+        self.obs2Loc[0] += (
+            self.np_random.random() * self.carWidth / 2 + self.carWidth / 2
+        )
         # ----------------------------------------------------------------------
 
         # # 目标位置与朝向，再测试侧方停车---------------------------------------
@@ -663,11 +668,20 @@ class ParkingEnv(gym.Env):
         # delTheta == 0时，delThetaAtan2 == 0
         delThetaAtan2 = np.atan2(sinDelTheta, cosDelTheta)
         delLocOrd2 = np.linalg.norm(x=self.targetLoc - self.carGeoLoc, ord=2)
+
+        # 奖励函数的借用到这里来
+        carRect = Polygon(self.fourVert.T)
+        targetRect = Polygon(self.fourVertTarget.T)
+        targetRectExtended = Polygon(self.fourVertTargetExtended.T)
+
         parking_complete = (
             True
             if (
-                (np.abs(delThetaAtan2) <= (np.pi * 0.04))
-                and (delLocOrd2 <= 0.2)  # 原本0.1，放宽松些
+                (np.abs(delThetaAtan2) <= (np.deg2rad(20)))
+                and (
+                    carRect.intersection(targetRectExtended).area
+                    >= 0.8 * self.carWidth * self.carHeight
+                )  # 原本(delLocOrd2 <= 0.1)，放宽松些，x，y均在一定范围内即可
                 and (np.abs(self.vel) < 0.03)  # 停车时车速要小
             )
             else False
@@ -679,14 +693,22 @@ class ParkingEnv(gym.Env):
         # 首先需要让车子往目标方向开，这一点很重要
         # 之前设计的奖励函数都没有鼓励车子往目标方向开，不知道为什么
         # 首先应该鼓励车子往下开
-        rew_loc = -6 * delLocOrd2
+        rew_loc = -2 * delLocOrd2
         rew_dict["rew_loc"] = rew_loc
 
         what_matters_coef = np.exp(-delLocOrd2 / self.carHeight)
         # 鼓励car向目标位置移动
         # 还是需要过程值
         old_delLocOrd2 = np.linalg.norm(x=self.targetLoc - self.carGeoLocPre, ord=2)
-        rew_process_loc = 10 if old_delLocOrd2 > delLocOrd2 else 0
+        rew_process_loc = 100 if old_delLocOrd2 > delLocOrd2 else 0
+        process_loc_coef = (
+            np.inner(
+                (self.targetLoc - self.carGeoLocPre).T,
+                (self.carGeoLoc - self.carGeoLocPre).T,
+            )
+            / (old_delLocOrd2 * old_delLocOrd2)
+        ).item()
+        rew_process_loc = process_loc_coef * rew_process_loc
         self.old_delLocOrd2 = old_delLocOrd2
         self.delLocOrd2 = delLocOrd2
         rew_dict["rew_process_loc"] = rew_process_loc
@@ -698,14 +720,17 @@ class ParkingEnv(gym.Env):
         old_delThetaAtan2 = np.atan2(old_sinDelTheta, old_cosDelTheta)
 
         rew_process_rad = (
-            100
+            10
             * what_matters_coef
-            * (np.abs(old_delThetaAtan2) - np.abs(delThetaAtan2))
+            * (
+                np.rad2deg(np.abs(old_delThetaAtan2))
+                - np.rad2deg(np.abs(delThetaAtan2))
+            )
         )
         rew_dict["rew_process_rad"] = rew_process_rad
 
         # ChatGPT建议，对于停车也有个reward
-        rew_vel_parking = -10 * what_matters_coef * self.vel * self.vel
+        rew_vel_parking = -20 * what_matters_coef * self.vel * self.vel
         rew_dict["rew_vel_parking"] = rew_vel_parking
 
         # ChatGPT建议，对于障碍物的距离都增加reward
@@ -735,9 +760,6 @@ class ParkingEnv(gym.Env):
         # car与target区域如果相交，那么鼓励更多的相交
         # 把二者相交的面积（或者与之正比的值）表达出来即可
         # 感觉又可以用到SAT，需要改造一下
-        carRect = Polygon(self.fourVert.T)
-        targetRect = Polygon(self.fourVertTarget.T)
-        targetRectExtended = Polygon(self.fourVertTargetExtended.T)
         rew_intersect = 2 * carRect.intersection(targetRectExtended).area
         rew_intersect += 20 * carRect.intersection(targetRect).area
         rew_dict["rew_intersect"] = rew_intersect
@@ -763,6 +785,10 @@ class ParkingEnv(gym.Env):
         )
         rew_dict["rew_lazy_penalty"] = rew_lazy_penalty
 
+        # 为了停车惩罚过快
+        rew_fast_penalty = -2.5 * (action[0] * action[0] + action[1] * action[1])
+        rew_dict["rew_fast_penalty"] = rew_fast_penalty
+
         # 总体奖励函数
         reward = (
             rew_loc
@@ -776,6 +802,7 @@ class ParkingEnv(gym.Env):
             + rew_intersect
             + rew_time
             + rew_lazy_penalty
+            + rew_fast_penalty
         )
 
         # 额外信息，用于debug等
