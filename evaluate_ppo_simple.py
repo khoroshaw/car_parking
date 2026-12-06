@@ -9,26 +9,26 @@ from networks import PolicyNet
 # ========================= Configuration =========================
 
 env = ParkingEnv(
-    parkSize=5,
+    parkSize=3,
     wheelbase=0.8,
     carWidth=0.5,
     carHeight=1.0,
-    velMin=-1,
-    velMax=1,
-    delMin=-1,
-    delMax=1,
-    accMin=-1,
-    accMax=1,
-    omgMin=-1,
-    omgMax=1,
+    velMin=-0.5,
+    velMax=0.5,
+    delMin=-np.pi / 6,
+    delMax=np.pi / 6,
+    accMin=-0.3,
+    accMax=0.3,
+    omgMin=-np.pi / 12,
+    omgMax=np.pi / 12,
     timestep=0.1,
     gamma=0.9,
 )
 
 MODEL_PATH = "./checkpoints/checkpoint_latest.pt"  # Change to your saved model path
-HIDDEN_DIM = 128  # Must match the value used during training
+HIDDEN_DIM = 512  # Must match the value used during training
 NUM_EPISODES = 5
-MAX_STEPS = 3000
+MAX_STEPS = 1000
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -68,12 +68,14 @@ ax.add_patch(target_patch)
 ax.add_patch(obs1_patch)
 ax.add_patch(obs2_patch)
 ax.add_patch(car_patch)
+# Heading indicator
+(heading_line,) = ax.plot([], [], "r-", linewidth=2)
 
 status_text = ax.text(0.02, 0.98, "", transform=ax.transAxes, va="top")
 ax.legend(loc="lower right")
 
 
-def update_visualization(episode, step, episode_return, action):
+def update_visualization(episode, step, episode_return, action, reward, info):
     # Target parking space
     local_vertices = np.array(
         [
@@ -96,12 +98,25 @@ def update_visualization(episode, step, episode_return, action):
     obs2_patch.set_xy(env.fourVertObs2.T)
     car_patch.set_xy(env.fourVert.T)
 
+    # Update heading indicator
+    center = env.carGeoLoc.flatten()
+    front = center + 0.5 * env.carHeight * np.array(
+        [np.cos(env.theta), np.sin(env.theta)]
+    )
+
+    heading_line.set_data([center[0], front[0]], [center[1], front[1]])
+
+    reward_info_string = ""
+    for item_name in info:
+        reward_info_string += item_name + f": {info[item_name]:.2f}\n"
+
     status_text.set_text(
         f"Episode: {episode}\n"
         f"Step: {step}\n"
         f"Return: {episode_return:.2f}\n"
         f"Velocity: {env.vel:.2f}\n"
-        f"Action: [{action[0]:.2f}, {action[1]:.2f}]"
+        f"Action: [{action[0]:.2f}, {action[1]:.2f}]\n"
+        f"Reward: {reward:.2f}\n" + reward_info_string
     )
 
     fig.canvas.draw_idle()
@@ -116,7 +131,8 @@ success_count = 0
 plt.ion()
 
 for episode in range(1, NUM_EPISODES + 1):
-    obs, _ = env.reset()
+    np_seed = np.random.randint(1, 1000)
+    obs, _ = env.reset(seed=np_seed)
     episode_return = 0.0
 
     for step in range(1, MAX_STEPS + 1):
@@ -133,7 +149,7 @@ for episode in range(1, NUM_EPISODES + 1):
         obs, reward, terminated, truncated, info = env.step(action)
         episode_return += reward
 
-        update_visualization(episode, step, episode_return, action)
+        update_visualization(episode, step, episode_return, action, reward, info)
 
         if terminated or truncated:
             break

@@ -1,6 +1,7 @@
 from typing import Optional
 import gymnasium as gym
 import numpy as np
+from shapely.geometry import Polygon
 
 
 class ParkingEnv(gym.Env):
@@ -74,46 +75,52 @@ class ParkingEnv(gym.Env):
         self.observation_space = gym.spaces.Dict(
             {
                 "locDiff": gym.spaces.Box(
-                    low=-1,
-                    high=1,
+                    low=-np.sqrt(2) * self.parkSize,
+                    high=np.sqrt(2) * self.parkSize,
                     shape=(2,),
                     dtype=np.float64,
                 ),
-                "thetaDiffSin": gym.spaces.Box(
-                    low=-1,
-                    high=1,
-                    dtype=np.float64,
-                ),
-                "thetaDiffCos": gym.spaces.Box(
-                    low=-1,
-                    high=1,
+                "thetaDiff": gym.spaces.Box(
+                    low=-180,
+                    high=180,
                     dtype=np.float64,
                 ),
                 "vel": gym.spaces.Box(
-                    low=-1,
-                    high=1,
+                    low=self.velMin,
+                    high=self.velMax,
                     dtype=np.float64,
                 ),
                 "deltta": gym.spaces.Box(
-                    low=-1,
-                    high=1,
+                    low=self.delMin,
+                    high=self.delMax,
+                    dtype=np.float64,
+                ),
+                "parkSize": gym.spaces.Box(
+                    low=-self.parkSize,
+                    high=self.parkSize,
+                    dtype=np.float64,
+                ),
+                "carSize": gym.spaces.Box(
+                    low=-self.carHeight,
+                    high=self.carHeight,
+                    shape=(3,),
                     dtype=np.float64,
                 ),
                 "toWall": gym.spaces.Box(
-                    low=-1,
-                    high=1,
+                    low=-np.sqrt(2) * self.parkSize,
+                    high=np.sqrt(2) * self.parkSize,
                     shape=(4,),
                     dtype=np.float64,
                 ),
                 "toObCars": gym.spaces.Box(
-                    low=-1,
-                    high=1,
+                    low=-np.sqrt(2) * self.parkSize,
+                    high=np.sqrt(2) * self.parkSize,
                     shape=(2,),
                     dtype=np.float64,
                 ),
                 "toObCarsDir": gym.spaces.Box(
-                    low=-1,
-                    high=1,
+                    low=-np.sqrt(2) * self.parkSize,
+                    high=np.sqrt(2) * self.parkSize,
                     shape=(4,),  # [x1, y1, x2, y2]
                     dtype=np.float64,
                 ),
@@ -285,22 +292,23 @@ class ParkingEnv(gym.Env):
         # 到障碍车距离
         toObsCar = self.calcCarObs()
 
-        # normalize the observation
-        # min-max normalization
-        # \\[ x\_{\text{norm}} = 2\frac{x-x\_{\min}}{x\_{\max}-x\_{\min}}-1 \\]
-        normVel = 2 * (self.vel - self.velMin) / (self.velMax - self.velMin) - 1
-        normDel = 2 * (self.deltta - self.delMin) / (self.delMax - self.delMin) - 1
-        toWallDis = toWallDis / (np.sqrt(2) * self.parkSize)
-        toObsCar = toObsCar / (np.sqrt(2) * self.parkSize)
-        locDiffRot = locDiffRot / (np.sqrt(2) * self.parkSize)
-        ObsCarDir = ObsCarDir / (np.sqrt(2) * self.parkSize)
+        # # normalize the observation
+        # # min-max normalization
+        # # \\[ x\_{\text{norm}} = 2\frac{x-x\_{\min}}{x\_{\max}-x\_{\min}}-1 \\]
+        # normVel = 2 * (self.vel - self.velMin) / (self.velMax - self.velMin) - 1
+        # normDel = 2 * (self.deltta - self.delMin) / (self.delMax - self.delMin) - 1
+        # toWallDis = toWallDis / (self.parkSize)
+        # toObsCar = toObsCar / (self.parkSize)
+        # locDiffRot = locDiffRot / (self.parkSize)
+        # ObsCarDir = ObsCarDir / (self.parkSize)
 
         return {
             "locDiff": locDiffRot.reshape(2),  # (2,)
-            "thetaDiffSin": np.array([thetaDiffSin]),
-            "thetaDiffCos": np.array([thetaDiffCos]),
-            "vel": np.array([normVel]),
-            "deltta": np.array([normDel]),
+            "thetaDiff": np.array([np.rad2deg(thetaDiff)]),
+            "vel": np.array([self.vel]),
+            "deltta": np.array([self.deltta]),
+            "parkSize": np.array([self.parkSize]),
+            "carSize": np.array([self.carWidth, self.carHeight, self.wheelbase]),
             "toWall": toWallDis,
             "toObCars": toObsCar,
             "toObCarsDir": ObsCarDir,
@@ -411,15 +419,25 @@ class ParkingEnv(gym.Env):
     def randomCarStart(self):
         findPos = False
         for i in range(1000):  # 总共试1000次
+            # 认为老版的太难受了，有些随机是过于随机了
+            # self.carGeoLoc[0] = (
+            #     self.np_random.random() * (self.parkSize - self.carHeight / 2)
+            #     + self.carHeight / 2
+            # )
+            # self.carGeoLoc[1] = (
+            #     self.np_random.random() * (self.parkSize - self.carHeight / 2)
+            #     + self.carHeight / 2
+            # )
+            # self.theta = self.np_random.random() * 2 * np.pi - np.pi
+
+            # 简化版的停车问题
             self.carGeoLoc[0] = (
-                self.np_random.random() * (self.parkSize - self.carHeight / 2)
-                + self.carHeight / 2
+                self.np_random.random() * (self.parkSize / 3) + self.parkSize / 3
             )
-            self.carGeoLoc[1] = (
-                self.np_random.random() * (self.parkSize - self.carHeight / 2)
-                + self.carHeight / 2
+            self.carGeoLoc[1] = 2
+            self.theta = (
+                self.np_random.random() * np.pi / 3 - np.pi / 6 + self.targetTheta
             )
-            self.theta = self.np_random.random() * 2 * np.pi - np.pi
             self.calc_four_vertices_loc()
             has_car_collide = self.two_car_collide()
             has_wall_collide = self.wall_collide()
@@ -437,59 +455,73 @@ class ParkingEnv(gym.Env):
     def reset(self, seed: Optional[int] = None, options: Optional[dict] = None):
         super().reset(seed=seed)
         self.stepCnt = 0
+        self.acc_list = []
+        self.vel_list = []
 
         # 初始化目标位置及障碍车位置
-        rand_num = self.np_random_seed
-        if rand_num % 2 == 0:  # 倒车入库
-            # 目标位置与朝向
-            self.targetLoc = np.array(
-                [self.parkSize / 2, self.carHeight / 2 + 0.5], dtype=np.float64
-            ).reshape((2, 1))
-            self.targetTheta = np.pi / 2
+        # rand_num = self.np_random_seed
+        # if rand_num % 2 == 0:  # 倒车入库
+        #     # 目标位置与朝向
+        #     self.targetLoc = np.array(
+        #         [self.parkSize / 2, self.carHeight / 2], dtype=np.float64
+        #     ).reshape((2, 1))
+        #     self.targetTheta = np.pi / 2
 
-            # 障碍车规则的位置，竖着停的
-            self.obs1Loc = np.array(
-                [self.parkSize / 2 - self.carWidth, self.carHeight / 2 + 0.5]
-            ).reshape((2, 1))
-            self.obs2Loc = np.array(
-                [self.parkSize / 2 + self.carWidth, self.carHeight / 2 + 0.5]
-            ).reshape((2, 1))
-            self.obs1Loc[0] -= self.np_random.random() * self.carWidth
-            self.obs2Loc[0] += self.np_random.random() * self.carWidth
+        #     # 障碍车规则的位置，竖着停的
+        #     self.obs1Loc = np.array(
+        #         [self.parkSize / 2 - self.carWidth, self.carHeight / 2 + 0.1]
+        #     ).reshape((2, 1))
+        #     self.obs2Loc = np.array(
+        #         [self.parkSize / 2 + self.carWidth, self.carHeight / 2 + 0.1]
+        #     ).reshape((2, 1))
 
-        else:  # 侧方停车
-            # 目标位置与朝向
-            self.targetLoc = np.array(
-                [self.parkSize / 2, self.carWidth / 2 + 0.5], dtype=np.float64
-            ).reshape((2, 1))
-            self.targetTheta = 0.0
+        #     # 车距拉大一点
+        #     self.obs1Loc[0] -= (
+        #         self.np_random.random() * self.carWidth / 2 + self.carWidth / 2
+        #     )
+        #     self.obs2Loc[0] += (
+        #         self.np_random.random() * self.carWidth / 2 + self.carWidth / 2
+        #     )
 
-            # 障碍车规则的位置，竖着停的
-            self.obs1Loc = np.array(
-                [self.parkSize / 2 - self.carHeight, self.carWidth / 2 + 0.5]
-            ).reshape((2, 1))
-            self.obs2Loc = np.array(
-                [self.parkSize / 2 + self.carHeight, self.carWidth / 2 + 0.5]
-            ).reshape((2, 1))
-            self.obs1Loc[0] -= self.np_random.random() * self.carHeight
-            self.obs2Loc[0] += self.np_random.random() * self.carHeight
+        # else:  # 侧方停车
+        #     # 目标位置与朝向
+        #     self.targetLoc = np.array(
+        #         [self.parkSize / 2, self.carWidth / 2 + 0.5], dtype=np.float64
+        #     ).reshape((2, 1))
+        #     self.targetTheta = 0.0
 
-        # # 目标位置与朝向，先测试倒车入库--------------------------------------
-        # self.targetLoc = np.array(
-        #     [self.parkSize / 2, self.carHeight / 2 + 0.5], dtype=np.float64
-        # ).reshape((2, 1))
-        # self.targetTheta = np.pi / 2
+        #     # 障碍车规则的位置，竖着停的
+        #     self.obs1Loc = np.array(
+        #         [self.parkSize / 2 - self.carHeight, self.carWidth / 2 + 0.5]
+        #     ).reshape((2, 1))
+        #     self.obs2Loc = np.array(
+        #         [self.parkSize / 2 + self.carHeight, self.carWidth / 2 + 0.5]
+        #     ).reshape((2, 1))
 
-        # # 障碍车规则的位置，竖着停的
-        # self.obs1Loc = np.array(
-        #     [self.parkSize / 2 - self.carWidth, self.carHeight / 2 + 0.5]
-        # ).reshape((2, 1))
-        # self.obs2Loc = np.array(
-        #     [self.parkSize / 2 + self.carWidth, self.carHeight / 2 + 0.5]
-        # ).reshape((2, 1))
-        # self.obs1Loc[0] -= self.np_random.random() * self.carWidth
-        # self.obs2Loc[0] += self.np_random.random() * self.carWidth
-        # # ----------------------------------------------------------------------
+        #     # 车距拉大一点
+        #     self.obs1Loc[0] -= (
+        #         self.np_random.random() * self.carHeight / 2 + self.carHeight / 2
+        #     )
+        #     self.obs2Loc[0] += (
+        #         self.np_random.random() * self.carHeight / 2 + self.carHeight / 2
+        #     )
+
+        # 目标位置与朝向，先测试倒车入库--------------------------------------
+        self.targetLoc = np.array(
+            [self.parkSize / 2, self.carHeight / 2], dtype=np.float64
+        ).reshape((2, 1))
+        self.targetTheta = np.pi / 2
+
+        # 障碍车规则的位置，竖着停的
+        self.obs1Loc = np.array(
+            [self.parkSize / 2 - self.carWidth, self.carHeight / 2 + 0.1]
+        ).reshape((2, 1))
+        self.obs2Loc = np.array(
+            [self.parkSize / 2 + self.carWidth, self.carHeight / 2 + 0.1]
+        ).reshape((2, 1))
+        self.obs1Loc[0] -= self.np_random.random() * self.carWidth
+        self.obs2Loc[0] += self.np_random.random() * self.carWidth
+        # ----------------------------------------------------------------------
 
         # # 目标位置与朝向，再测试侧方停车---------------------------------------
         # self.targetLoc = np.array(
@@ -508,7 +540,17 @@ class ParkingEnv(gym.Env):
         # self.obs2Loc[0] += self.np_random.random() * self.carHeight
         # # ----------------------------------------------------------------------
 
-        # 构建2辆障碍车的八个点
+        # 构建2辆障碍车和目标位的八个点
+        # target
+        pointStack0 = np.array(
+            [
+                [self.carHeight / 2, self.carWidth / 2],  # I
+                [-self.carHeight / 2, self.carWidth / 2],  # II
+                [-self.carHeight / 2, -self.carWidth / 2],  # III
+                [self.carHeight / 2, -self.carWidth / 2],  # IV
+            ]
+        ).transpose()
+
         # obs1
         pointStack1 = np.array(
             [
@@ -539,12 +581,19 @@ class ParkingEnv(gym.Env):
         )
 
         # 计算障碍车的4个点
+        self.fourVertTarget = np.matmul(rotMatTarget, pointStack0)
         self.fourVertObs1 = np.matmul(rotMatTarget, pointStack1)
         self.fourVertObs2 = np.matmul(rotMatTarget, pointStack2)
 
         # 平移obs1和obs2
+        self.fourVertTarget = self.targetLoc + self.fourVertTarget
         self.fourVertObs1 = self.obs1Loc + self.fourVertObs1
         self.fourVertObs2 = self.obs2Loc + self.fourVertObs2
+
+        # 宽松一些的区域，只要两辆障碍车之内的区域均可
+        self.fourVertTargetExtended = np.hstack(
+            [self.fourVertObs1[:, -1:-3:-1], self.fourVertObs2[:, -3::-1]]
+        )
 
         # 初始化车辆位置与朝向
         # ChatGPT提醒了我需要防止初始位置时陷入死循环
@@ -567,6 +616,8 @@ class ParkingEnv(gym.Env):
 
     def step(self, action):
         self.stepCnt += 1
+        # 时间截断
+        truncated = self.stepCnt >= 1000
 
         # 运动学模型，瞬时值
         # 会通过算法保证其是在各自范围中，范围均为[-1, 1]
@@ -586,10 +637,7 @@ class ParkingEnv(gym.Env):
         self.thetaPre = self.theta
         self.theta += self.vel / self.wheelbase * np.tan(self.deltta) * self.timestep
         # 限额
-        if self.theta >= np.pi:
-            self.theta -= 2 * np.pi
-        elif self.theta < -np.pi:
-            self.theta += 2 * np.pi
+        self.theta = (self.theta + np.pi) % (2 * np.pi) - np.pi
 
         # 后轴坐标更新
         self.agentLoc[0] += self.vel * np.cos(self.theta) * self.timestep
@@ -618,8 +666,8 @@ class ParkingEnv(gym.Env):
         parking_complete = (
             True
             if (
-                (np.abs(delThetaAtan2) <= (np.pi / 36))
-                and (delLocOrd2 <= 0.1)
+                (np.abs(delThetaAtan2) <= (np.pi * 0.04))
+                and (delLocOrd2 <= 0.2)  # 原本0.1，放宽松些
                 and (np.abs(self.vel) < 0.03)  # 停车时车速要小
             )
             else False
@@ -627,58 +675,108 @@ class ParkingEnv(gym.Env):
         terminated = has_wall_collide or has_car_collide or parking_complete
 
         # 奖励函数
-        # 思路：越靠近目标奖励越大；同时需要惩罚碰撞情况
-        # 当目标点尚远时，不在乎朝向；快停车成功时再在乎朝向
-        # 应该能抑制车往远处跑，但是不知道能不能促使其往目标点开
-        # rew_loc = -delLocOrd2
-        # rew_theta = -5 * delThetaAtan2 * delThetaAtan2
         rew_dict = {}
+        # 首先需要让车子往目标方向开，这一点很重要
+        # 之前设计的奖励函数都没有鼓励车子往目标方向开，不知道为什么
+        # 首先应该鼓励车子往下开
+        rew_loc = -6 * delLocOrd2
+        rew_dict["rew_loc"] = rew_loc
 
-        # 鼓励car逐步靠近目标，关注这个动态的process，而非只是距离目标点的距离
-        # 可能可以加一个rew_process_diff
-        # rew_loc融合入rew_process_diff
+        what_matters_coef = np.exp(-delLocOrd2 / self.carHeight)
+        # 鼓励car向目标位置移动
+        # 还是需要过程值
         old_delLocOrd2 = np.linalg.norm(x=self.targetLoc - self.carGeoLocPre, ord=2)
-        rew_process_diff = 100 * (old_delLocOrd2 - delLocOrd2)
-        rew_dict["rew_process_diff"] = rew_process_diff
+        rew_process_loc = 10 if old_delLocOrd2 > delLocOrd2 else 0
+        self.old_delLocOrd2 = old_delLocOrd2
+        self.delLocOrd2 = delLocOrd2
+        rew_dict["rew_process_loc"] = rew_process_loc
 
-        # 同理，把朝向也做成过程值
+        # 把朝向也做成过程值
         old_delTheta = self.targetTheta - self.thetaPre
         old_sinDelTheta = np.sin(old_delTheta)
         old_cosDelTheta = np.cos(old_delTheta)
         old_delThetaAtan2 = np.atan2(old_sinDelTheta, old_cosDelTheta)
 
-        rad_matters_coef = np.exp(-delLocOrd2 / self.carHeight)
         rew_process_rad = (
-            100 * rad_matters_coef * (np.abs(old_delThetaAtan2) - np.abs(delThetaAtan2))
+            100
+            * what_matters_coef
+            * (np.abs(old_delThetaAtan2) - np.abs(delThetaAtan2))
         )
         rew_dict["rew_process_rad"] = rew_process_rad
 
+        # ChatGPT建议，对于停车也有个reward
+        rew_vel_parking = -10 * what_matters_coef * self.vel * self.vel
+        rew_dict["rew_vel_parking"] = rew_vel_parking
+
+        # ChatGPT建议，对于障碍物的距离都增加reward
+        # 也就是墙壁和障碍车
+        # 取距离car最近的障碍物
+        safe_distance = 0.1
+        # 到墙距离
+        to_wall = self.calcCarWall()
+        # 到障碍车距离
+        to_obs_car = self.calcCarObs()
+        obs_dis_array = np.hstack([to_wall, to_obs_car])
+        rew_obstacle = (
+            -10 * (safe_distance - np.min(obs_dis_array).item())
+            if np.min(obs_dis_array).item() < safe_distance
+            else 0.0
+        )
+        rew_dict["rew_obstacle"] = rew_obstacle
+
+        # 碰撞与成功
         rew_collision = -100 if (has_car_collide or has_wall_collide) else 0
-        rew_success = 200 if parking_complete else 0
+        rew_success = 1000 if parking_complete else 0
+        rew_time_limit = -500 if truncated else 0
         rew_dict["rew_collision"] = rew_collision
         rew_dict["rew_success"] = rew_success
+        rew_dict["rew_time_limit"] = rew_time_limit
 
-        # 鼓励快速完成任务，每一步都加一个-0.1
-        rew_time = -0.01
+        # car与target区域如果相交，那么鼓励更多的相交
+        # 把二者相交的面积（或者与之正比的值）表达出来即可
+        # 感觉又可以用到SAT，需要改造一下
+        carRect = Polygon(self.fourVert.T)
+        targetRect = Polygon(self.fourVertTarget.T)
+        targetRectExtended = Polygon(self.fourVertTargetExtended.T)
+        rew_intersect = 2 * carRect.intersection(targetRectExtended).area
+        rew_intersect += 20 * carRect.intersection(targetRect).area
+        rew_dict["rew_intersect"] = rew_intersect
+
+        # 鼓励快速完成任务，每一步都加一个-1
+        rew_time = -1
         rew_dict["rew_time"] = rew_time
 
-        # 防过程中自变量过大
-        # 用normalized actions
-        rew_action_clip = -0.05 * (action[0] * action[0] + action[1] * action[1])
-        rew_dict["rew_action_clip"] = rew_action_clip
+        # 惩罚待着不动
+        self.acc_list.append(action[0])
+        self.vel_list.append(self.vel)
+        rew_lazy_penalty = (
+            (
+                -10
+                if (
+                    np.abs(np.mean(self.acc_list[-10:])) < 0.01
+                    and np.abs(np.mean(self.vel_list[-10:])) < 0.01
+                )
+                else 0
+            )
+            if len(self.acc_list) >= 10
+            else 0
+        )
+        rew_dict["rew_lazy_penalty"] = rew_lazy_penalty
 
         # 总体奖励函数
         reward = (
-            rew_process_diff
+            rew_loc
+            + rew_process_loc
             + rew_process_rad
+            + rew_vel_parking
+            + rew_obstacle
             + rew_collision
             + rew_success
+            + rew_time_limit
+            + rew_intersect
             + rew_time
-            + rew_action_clip
+            + rew_lazy_penalty
         )
-
-        # 时间截断
-        truncated = self.stepCnt >= 3000
 
         # 额外信息，用于debug等
         info = self._get_info(rew_dict)

@@ -11,20 +11,20 @@ from ParkingEnv import ParkingEnv
 # ============================================================
 
 env = ParkingEnv(
-    parkSize=5,
+    parkSize=3,
     wheelbase=0.8,
     carWidth=0.5,
     carHeight=1.0,
-    velMin=-1,
-    velMax=1,
-    delMin=-1,
-    delMax=1,
-    accMin=-1,
-    accMax=1,
-    omgMin=-1,
-    omgMax=1,
+    velMin=-0.5,
+    velMax=0.5,
+    delMin=-np.pi / 6,
+    delMax=np.pi / 6,
+    accMin=-0.3,
+    accMax=0.3,
+    omgMin=-np.pi / 12,
+    omgMax=np.pi / 12,
     timestep=0.1,
-    gamma=0.6,
+    gamma=0.9,
 )
 
 obs, info = env.reset()
@@ -54,33 +54,43 @@ ax.add_patch(obstacle1)
 ax.add_patch(obstacle2)
 
 # Target parking position
-target_vertices = np.array(
-    [
-        [env.carHeight / 2, env.carWidth / 2],
-        [-env.carHeight / 2, env.carWidth / 2],
-        [-env.carHeight / 2, -env.carWidth / 2],
-        [env.carHeight / 2, -env.carWidth / 2],
-    ]
-).T
+# target_vertices = np.array(
+#     [
+#         [env.carHeight / 2, env.carWidth / 2],
+#         [-env.carHeight / 2, env.carWidth / 2],
+#         [-env.carHeight / 2, -env.carWidth / 2],
+#         [env.carHeight / 2, -env.carWidth / 2],
+#     ]
+# ).T
 
-R = np.array(
-    [
-        [np.cos(env.targetTheta), -np.sin(env.targetTheta)],
-        [np.sin(env.targetTheta), np.cos(env.targetTheta)],
-    ]
-)
+# R = np.array(
+#     [
+#         [np.cos(env.targetTheta), -np.sin(env.targetTheta)],
+#         [np.sin(env.targetTheta), np.cos(env.targetTheta)],
+#     ]
+# )
 
-target_vertices1 = R @ target_vertices + env.targetLoc
+# target_vertices1 = R @ target_vertices + env.targetLoc
 
 target = Polygon(
-    target_vertices1.T,
+    env.fourVertTarget.T,
+    closed=True,
+    fill=False,
+    edgecolor="orange",
+    linewidth=2,
+    linestyle="--",
+)
+ax.add_patch(target)
+
+target_e = Polygon(
+    env.fourVertTargetExtended.T,
     closed=True,
     fill=False,
     edgecolor="green",
     linewidth=2,
     linestyle="--",
 )
-ax.add_patch(target)
+ax.add_patch(target_e)
 
 # Your car
 car = Polygon(env.fourVert.T, closed=True, color="royalblue", alpha=0.8)
@@ -97,26 +107,23 @@ status = ax.text(0.02, 0.98, "", transform=ax.transAxes, verticalalignment="top"
 # ============================================================
 
 pressed_keys = set()
+traj_return = 0.0
 
 
 def on_key_press(event):
+    global traj_return
     key = event.key.lower() if event.key else ""
 
     if key == "r":
         global obs, info, done
         seed = np.random.randint(1, 1100)
         obs, info = env.reset(seed=seed)
-
+        traj_return = 0.0
         # 更新状态环境
         obstacle1.set_xy(env.fourVertObs1.T)
         obstacle2.set_xy(env.fourVertObs2.T)
-        R = np.array(
-            [
-                [np.cos(env.targetTheta), -np.sin(env.targetTheta)],
-                [np.sin(env.targetTheta), np.cos(env.targetTheta)],
-            ]
-        )
-        target.set_xy((R @ target_vertices + env.targetLoc).T)
+        target.set_xy(env.fourVertTarget.T)
+        target_e.set_xy(env.fourVertTargetExtended.T)
         # 更新结束
 
         pressed_keys.clear()
@@ -175,13 +182,14 @@ done = False
 
 def update(frame):
 
-    global obs, info, done
+    global obs, info, done, traj_return
 
     if not done:
 
         action = get_manual_action()
 
         obs, reward, terminated, truncated, info = env.step(action)
+        traj_return += reward
 
         done = terminated or truncated
 
@@ -191,12 +199,12 @@ def update(frame):
                 reward_info_string_done += item_name + f": {info[item_name]:.2f}\n"
             if terminated:
                 status.set_text(
-                    f"Episode terminated | Reward: {reward:.2f}\n"
+                    f"Episode terminated | Final Return: {traj_return:.2f}\n"
                     + reward_info_string_done
                 )
             else:
                 status.set_text(
-                    f"Time limit reached | Reward: {reward:.2f}\n"
+                    f"Time limit reached | Final Return: {traj_return:.2f}\n"
                     + reward_info_string_done
                 )
 
@@ -221,6 +229,8 @@ def update(frame):
             f"Velocity: {env.vel:.2f}\n"
             f"Steering angle: {np.rad2deg(env.deltta):.1f} deg\n"
             f"Heading: {np.rad2deg(env.theta):.1f} deg\n"
+            f"Old Diff: {env.old_delLocOrd2:.4f}\n"
+            f"New Diff: {env.delLocOrd2:.4f}\n"
             f"Reward: {reward:.2f}\n" + reward_info_string
         )
 

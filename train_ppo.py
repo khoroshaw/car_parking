@@ -56,6 +56,10 @@ def train_ppo(
                 # ParkingEnv的state是一个dict，需要先转换成torch能接受的np.array
                 state_list = [state[item_name] for item_name in state]
                 state = np.hstack(state_list)  # (16,)
+
+                # for reward design, which i dread
+                info_list = []
+
                 while not done:
                     # 这里只当作单维度的np.array输给env
                     action, action_tanh = algo.take_action(state)
@@ -78,8 +82,19 @@ def train_ppo(
                     traj_dict["dones"].append(done)  # boolean
                     state = next_state
                     episode_ret += reward
+
+                    # for reward
+                    # info_list.append(info)
+
                 algo.update(traj_dict)
                 episode_ret_list.append(episode_ret)
+
+                # for reward
+                # with open("info.txt", "a") as f:
+                #     for item in info_list:
+                #         f.write(f"{item}\n")
+                #     f.write("anthor trajectory: \n")
+
                 if (j + 1) % 10 == 0:
                     pbar.set_postfix(
                         {
