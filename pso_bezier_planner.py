@@ -91,22 +91,27 @@ def bezier_d2(c, u):
 def sample_curve(control, gear):
     # 根据control给出的四个坐标点，和gear给出的D档或者R档模式
     # 计算出这一段四点定义的Bezier曲线的：
-    # 坐标xy，朝向角theta，曲率curvature，转向角steering，以及D或R档
-    # 这里和老师的定义有一处不同：老师的theta其实是yaw，而这里的theta是车运动的朝向角！！！！
+    # 坐标xy，车辆朝向角theta（即heading），曲率curvature，转向角steering，以及D或R档
     us = np.linspace(0, 1, N_SAMPLES_PER_SEGMENT)  # (n, )
     xy = np.array([bezier(control, u) for u in us])  # 坐标值，(n, 2)
     d1 = np.array([bezier_d1(control, u) for u in us])  # (n, 2)
     d2 = np.array([bezier_d2(control, u) for u in us])  # (n, 2)
     speed2 = np.sum(d1 * d1, axis=1)  # 速度大小平方, (n, )
     theta = np.arctan2(d1[:, 1], d1[:, 0])  # 曲线切向角, (n, )
-    if gear < 0:  # 车辆换挡，朝向转180度
+    if gear < 0:  # R挡，运动方向（即曲线切向角）与车辆朝向角相差180度
         theta = wrap(theta + np.pi)
     # 曲率计算公式，(n, )
     denom = np.maximum(speed2, 1e-8) ** 1.5  # 曲率kappa分母
     curvature = (d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) / denom
     # For reverse motion, body yaw-rate has opposite sign to path curvature.
+    # 由曲率的数学定义，kappa = dphi / ds；此处，phi是车子的等效车头朝向角
+    # D档时，phi = theta，R档时，phi = theta + pi
+    # 故有theta_dot = kappa * v；
+    # 但是，根据这个定义，遍历一条曲线AB，从A到B与从B到A得到的kappa值相反，因为此处定义的ds恒正
+    # 所以实际上是theta_dot = kappa * abs(v)
+    # 但是对于car，v有正负之分，倒档R时走的是“负位移”，因此kappa要取负
     body_curvature = gear * curvature
-    # theta_dot = kappa * v；由曲率的物理学定义，kappa = dtheta / ds
+    # 从而有：
     # tan(delta) = L * kappa = L * theta_dot / v，与老师题目给出的公式一致
     steering = np.arctan(ENV_CONFIG["wheelbase"] * body_curvature)  # 转向角，(n, )
     # 所有(n, )转置.T之后再horizontal stack，(n, 6)，注意xy是2维
@@ -127,7 +132,7 @@ def build_controls(start, goal, params, gears):
     start_xy = start[:2]
     goal_xy = goal[:2]
     # 两条Bezier曲线的起始点，共四个点所
-    # 对应的汽车运行朝向角heading，即ChatGPT认为的theta
+    # 对应的汽车朝向角heading，即theta
     t0 = start[2] if gears[0] > 0 else wrap(start[2] + np.pi)
     t1 = join_angle
     t2 = join_angle if gears[0] == gears[1] else wrap(join_angle + np.pi)
@@ -185,6 +190,8 @@ def evaluate(env, start, goal, params, gears):
     collision = route_collision(env, samples)
     # length：近似轨道的总长度
     length = np.sum(np.linalg.norm(np.diff(samples[:, :2], axis=0), axis=1))
+
+    # 以下全和转向角steering相关-----------------------------------------
     # max_steer：最大转向角
     max_steer = np.max(np.abs(samples[:, 4]))
     # Penalize curvature/steering variation and excessive curvature.
@@ -193,6 +200,7 @@ def evaluate(env, start, goal, params, gears):
     # smooth值是转向角梯度的平方，作为cost的一部分，是在抑制比较大的转向，从而实现平滑的轨迹曲线
     smooth = np.sum(dsteer * dsteer)
     # curvature_excess作为cost的一部分，抑制最大转向角，使之不要超过限制范围
+    # 个人认为原因是Bezier曲线很容易出现实际真车做不到的曲率
     curvature_excess = max(0.0, max_steer - abs(ENV_CONFIG["delMax"]))
     # Discourage degenerate curves and control handles.
     # 无效轨迹
@@ -254,7 +262,9 @@ def main():
         cost, samples, controls = evaluate(env, start, goal, gbest, gears)
         feasible = (
             route_collision(env, samples) == 0  # 无碰撞
-            and np.max(np.abs(samples[:, 4])) <= abs(env.delMax) + 1e-5  #
+            and np.max(np.abs(samples[:, 4]))
+            <= abs(env.delMax)
+            + 1e-5  # 无过limit的转向，因为Bezier曲线的圆弧真实汽车不一定可实现
         )
         print(f"Gear {gears}: cost={cost:.3f}, feasible={feasible}")
         if (
@@ -302,6 +312,7 @@ def main():
     ax.set_aspect("equal")
     ax.grid(True)
     for v, col in [
+        (env.fourVert, "royalblue"),
         (env.fourVertTarget, "limegreen"),
         (env.fourVertObs1, "gray"),
         (env.fourVertObs2, "gray"),
