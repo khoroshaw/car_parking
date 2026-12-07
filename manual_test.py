@@ -11,20 +11,19 @@ from ParkingEnv import ParkingEnv
 # ============================================================
 
 env = ParkingEnv(
-    parkSize=3,
+    parkSize=5,
     wheelbase=0.8,
     carWidth=0.5,
     carHeight=1.0,
     velMin=-0.5,
     velMax=0.5,
-    delMin=-np.pi / 6,
-    delMax=np.pi / 6,
+    delMin=-np.pi / 4,
+    delMax=np.pi / 4,
     accMin=-0.3,
     accMax=0.3,
     omgMin=-np.pi / 12,
     omgMax=np.pi / 12,
     timestep=0.1,
-    gamma=0.9,
 )
 
 obs, info = env.reset()
@@ -82,15 +81,6 @@ target = Polygon(
 )
 ax.add_patch(target)
 
-target_e = Polygon(
-    env.fourVertTargetExtended.T,
-    closed=True,
-    fill=False,
-    edgecolor="green",
-    linewidth=2,
-    linestyle="--",
-)
-ax.add_patch(target_e)
 
 # Your car
 car = Polygon(env.fourVert.T, closed=True, color="royalblue", alpha=0.8)
@@ -123,7 +113,6 @@ def on_key_press(event):
         obstacle1.set_xy(env.fourVertObs1.T)
         obstacle2.set_xy(env.fourVertObs2.T)
         target.set_xy(env.fourVertTarget.T)
-        target_e.set_xy(env.fourVertTargetExtended.T)
         # 更新结束
 
         pressed_keys.clear()

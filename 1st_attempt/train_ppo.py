@@ -32,8 +32,8 @@ def train_ppo(
         device,
     )
 
-    if os.listdir("./checkpoints"):
-        algo.load_model("./checkpoints/checkpoint_latest.pt")
+    if os.listdir("./1st_attempt/checkpoints"):
+        algo.load_model("./1st_attempt/checkpoints/checkpoint_latest.pt")
 
     # PPO是on-policy算法
     episode_ret_list = []
@@ -106,6 +106,6 @@ def train_ppo(
 
     # save model
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    algo.save_model(f"./checkpoints/checkpoint_{timestamp}.pt")
-    algo.save_model("./checkpoints/checkpoint_latest.pt")
+    algo.save_model(f"./1st_attempt/checkpoints/checkpoint_{timestamp}.pt")
+    algo.save_model("./1st_attempt/checkpoints/checkpoint_latest.pt")
     return episode_ret_list

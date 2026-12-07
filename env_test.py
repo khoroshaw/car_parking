@@ -16,7 +16,6 @@ env = ParkingEnv(
     omgMin=-1,
     omgMax=1,
     timestep=0.1,
-    gamma=0.6,
 )
 
 check_env(env)

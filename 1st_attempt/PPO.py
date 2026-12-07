@@ -40,16 +40,16 @@ class PPO:
         state_tensor = torch.tensor(state_array, dtype=torch.float).to(self.device)
         mean, cov = self.actor(state_tensor)
 
-        # 多元高斯分布
-        dist = torch.distributions.MultivariateNormal(
-            loc=mean,
-            covariance_matrix=cov.reshape(
-                -1, self.actor.action_dim, self.actor.action_dim
-            ),
-        )
+        # # 多元高斯分布
+        # dist = torch.distributions.MultivariateNormal(
+        #     loc=mean,
+        #     covariance_matrix=cov.reshape(
+        #         -1, self.actor.action_dim, self.actor.action_dim
+        #     ),
+        # )
 
         # 换成独立高斯分布
-        # dist = torch.distributions.Normal(loc=mean, scale=cov)
+        dist = torch.distributions.Normal(loc=mean, scale=cov)
 
         # action要在[-1, 1]范围内，采用Tanh-Squashed Gaussian
         action = dist.sample()
@@ -105,24 +105,24 @@ class PPO:
         )
 
         ## 计算老action分布
-        means, covs = self.actor(states)
-        covs = covs.reshape(-1, self.actor.action_dim, self.actor.action_dim)
-
-        # 多元高斯分布
-        old_action_dists = torch.distributions.MultivariateNormal(
-            loc=means.detach(), covariance_matrix=covs.detach()
-        )
-        # 采用多维高斯分布
-        old_log_probs = old_action_dists.log_prob(actions)
-
-        # # 换成独立高斯分布
         # means, covs = self.actor(states)
-        # # 也需要detach，否则twice报错
-        # old_action_dists = torch.distributions.Normal(
-        #     loc=means.detach(), scale=covs.detach()
+        # covs = covs.reshape(-1, self.actor.action_dim, self.actor.action_dim)
+
+        # # 多元高斯分布
+        # old_action_dists = torch.distributions.MultivariateNormal(
+        #     loc=means.detach(), covariance_matrix=covs.detach()
         # )
-        # # log prob，求和相当于prob相乘，独立高斯分布的联合概率如此求
-        # old_log_probs = old_action_dists.log_prob(actions).sum(dim=-1)
+        # # 采用多维高斯分布
+        # old_log_probs = old_action_dists.log_prob(actions)
+
+        # 换成独立高斯分布
+        means, covs = self.actor(states)
+        # 也需要detach，否则twice报错
+        old_action_dists = torch.distributions.Normal(
+            loc=means.detach(), scale=covs.detach()
+        )
+        # log prob，求和相当于prob相乘，独立高斯分布的联合概率如此求
+        old_log_probs = old_action_dists.log_prob(actions).sum(dim=-1)
 
         # epoch training，一条轨迹更新epochs次actor和critic
         # 在PPO的前身TRPO中，其大方向是为了保证Value函数的期望值在每次迭代中的升高，来实现策略的“提升”
@@ -135,18 +135,18 @@ class PPO:
         for i in range(self.epochs):
             # torch.autograd.set_detect_anomaly(True, check_nan=False)
 
-            # 多元高斯分布
-            mus, stdMats = self.actor(states)  # 为了和之前的变量做区分
-            # mu和stdMat是更新过后的actor得到state-action分布，new prob
-            new_action_dists = torch.distributions.MultivariateNormal(
-                mus, stdMats.reshape(-1, self.actor.action_dim, self.actor.action_dim)
-            )
-            new_log_probs = new_action_dists.log_prob(actions)
+            # # 多元高斯分布
+            # mus, stdMats = self.actor(states)  # 为了和之前的变量做区分
+            # # mu和stdMat是更新过后的actor得到state-action分布，new prob
+            # new_action_dists = torch.distributions.MultivariateNormal(
+            #     mus, stdMats.reshape(-1, self.actor.action_dim, self.actor.action_dim)
+            # )
+            # new_log_probs = new_action_dists.log_prob(actions)
 
-            # # 换成独立高斯分布
-            # mus, stdMats = self.actor(states)
-            # new_action_dists = torch.distributions.Normal(mus, stdMats)
-            # new_log_probs = new_action_dists.log_prob(actions).sum(dim=-1)
+            # 换成独立高斯分布
+            mus, stdMats = self.actor(states)
+            new_action_dists = torch.distributions.Normal(mus, stdMats)
+            new_log_probs = new_action_dists.log_prob(actions).sum(dim=-1)
 
             ppo_ratio = torch.exp(new_log_probs - old_log_probs)
             # advantage是old prob计算得到的

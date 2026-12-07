@@ -35,8 +35,8 @@ def train_ppo_viz(
         device,
     )
 
-    if os.listdir("./checkpoints"):
-        algo.load_model("./checkpoints/checkpoint_latest.pt")
+    if os.listdir("./1st_attempt/checkpoints"):
+        algo.load_model("./1st_attempt/checkpoints/checkpoint_latest.pt")
 
     state, info = env.reset()
 
@@ -247,8 +247,8 @@ def train_ppo_viz(
 
     # save model
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    algo.save_model(f"./checkpoints/checkpoint_{timestamp}.pt")
-    algo.save_model("./checkpoints/checkpoint_latest.pt")
+    algo.save_model(f"./1st_attempt/checkpoints/checkpoint_{timestamp}.pt")
+    algo.save_model("./1st_attempt/checkpoints/checkpoint_latest.pt")
 
     if visualize and plt.fignum_exists(fig.number):
         status.set_text("Training finished")

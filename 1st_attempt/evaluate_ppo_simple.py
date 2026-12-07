@@ -22,10 +22,12 @@ env = ParkingEnv(
     omgMin=-np.pi / 12,
     omgMax=np.pi / 12,
     timestep=0.1,
-    gamma=0.9,
+    gamma=0.99,
 )
 
-MODEL_PATH = "./checkpoints/checkpoint_latest.pt"  # Change to your saved model path
+MODEL_PATH = (
+    "./1st_attempt/checkpoints/checkpoint_latest.pt"  # Change to your saved model path
+)
 HIDDEN_DIM = 512  # Must match the value used during training
 NUM_EPISODES = 20
 MAX_STEPS = 1000

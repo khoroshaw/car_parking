@@ -5,7 +5,7 @@ from train_ppo import train_ppo
 from train_ppo_visualized import train_ppo_viz
 import matplotlib.pyplot as plt
 
-gamma = 0.9
+gamma = 0.99
 
 env = ParkingEnv(
     parkSize=3,
@@ -27,7 +27,7 @@ env = ParkingEnv(
 obs, _ = env.reset()
 state_dim = len(np.concatenate([v.flatten() for v in obs.values()]))
 action_dim = env.action_space.shape[0]
-episodes = 500
+episodes = 1000
 hidden_dim = 512
 
 actor_lr = 1e-4

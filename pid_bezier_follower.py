@@ -1,0 +1,324 @@
+"""
+Dual-loop PID tracker for the saved two-segment Bezier trajectory.
+No PSO is run here. Tune the gains and rerun this script freely.
+"""
+
+import importlib.util
+from pathlib import Path
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
+from matplotlib.patches import Polygon as PlotPolygon
+
+ENV_DIR = Path(__file__).parent
+CANDIDATES = [ENV_DIR / "ParkingEnv.py"]
+ENV_FILE = next((p for p in CANDIDATES if p.exists()), CANDIDATES[0])
+ROUTE_FILE = ENV_DIR / "pso_bezier_trajectory.npz"
+ENV_CONFIG = {
+    "parkSize": 5,
+    "wheelbase": 0.8,
+    "carWidth": 0.5,
+    "carHeight": 1.0,
+    "velMin": -0.5,
+    "velMax": 0.5,
+    "delMin": -np.pi / 4,
+    "delMax": np.pi / 4,
+    "accMin": -0.3,
+    "accMax": 0.3,
+    "omgMin": -np.pi / 8,
+    "omgMax": np.pi / 8,
+    "timestep": 0.1,
+}
+MAX_STEPS = 1200
+# Longitudinal speed loop: desired velocity -> acceleration
+KP_SPEED, KI_SPEED, KD_SPEED = 2.2, 0.08, 0.04
+# Steering loop: desired steering angle -> steering rate
+KP_STEER, KI_STEER, KD_STEER = 5.0, 0.0, 0.10
+# Path tracking guidance
+K_HEADING = 2.0
+K_CROSS_TRACK = 1.4
+CRUISE_SPEED = 0.32
+LOOKAHEAD = 0.10
+WAYPOINT_TOL = 0.055
+GEAR_STOP_SPEED = 0.035  # 换挡停车速度阈值，换挡时大于其值必停车
+
+spec = importlib.util.spec_from_file_location("parking_env_module", ENV_FILE)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+ParkingEnv = module.ParkingEnv
+data = np.load(ROUTE_FILE)
+print(data)
+ref_xy = data["trajectory"][:, :2]
+ref_theta = data["trajectory"][:, 2]
+ref_kappa = data["trajectory"][:, 3]
+ref_gear = data["trajectory"][:, -1]
+# 根据实验结果判断，这里应该是steering，转向角
+ref_s = data["trajectory"][:, -2]
+seed = int(data["seed"])
+start_saved = data["start_pose"]
+goal_saved = data["goal_pose"]
+
+
+def wrap(a):
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+def polygon(center, theta, length, width):
+    local = np.array(
+        [
+            [length / 2, width / 2],
+            [-length / 2, width / 2],
+            [-length / 2, -width / 2],
+            [length / 2, -width / 2],
+        ]
+    )
+    c, s = np.cos(theta), np.sin(theta)
+    return local @ np.array([[c, -s], [s, c]]).T + center
+
+
+class DualLoopPID:
+    def __init__(self, env):
+        self.e = env
+        self.dt = env.timestep
+        self.vi = 0.0
+        self.vprev = 0.0
+        self.di = 0.0
+        self.dprev = 0.0
+
+    def pid(self, error, integral, previous, kp, ki, kd, lo, hi):
+        integral = np.clip(integral + error * self.dt, -1.0, 1.0)
+        derivative = (error - previous) / self.dt
+        out = np.clip(kp * error + ki * integral + kd * derivative, lo, hi)
+        return out, integral, error
+
+    def norm(self, x, lo, hi):
+        return 2 * (x - lo) / (hi - lo) - 1
+
+    def command(self, desired_speed, desired_delta):
+        e = self.e
+        acc, self.vi, self.vprev = self.pid(
+            desired_speed - e.vel,
+            self.vi,
+            self.vprev,
+            KP_SPEED,
+            KI_SPEED,
+            KD_SPEED,
+            e.accMin,
+            e.accMax,
+        )
+        omega, self.di, self.dprev = self.pid(
+            wrap(desired_delta - e.deltta),
+            self.di,
+            self.dprev,
+            KP_STEER,
+            KI_STEER,
+            KD_STEER,
+            e.omgMin,
+            e.omgMax,
+        )
+        # 两个PID调节的结果
+        return np.array(
+            [self.norm(acc, e.accMin, e.accMax), self.norm(omega, e.omgMin, e.omgMax)]
+        )
+
+
+def nearest_index(position, last_index):
+    # Restrict search to forward indices to prevent jumping backwards along path.
+    # 找上次点附近未来35个时间步中，离当前车的位置最近的点的idx作为新的目标值的索引
+    # 毕竟车子不一定严格地按照Bezier曲线开
+    end = min(len(ref_xy), last_index + 35)
+    candidates = ref_xy[last_index:end]
+    return last_index + int(np.argmin(np.sum((candidates - position) ** 2, axis=1)))
+
+
+def run(env):
+    env.reset(seed=seed)
+    actual_start = np.array([*env.carGeoLoc.reshape(2), env.theta])
+    if np.linalg.norm(actual_start[:2] - start_saved[:2]) > 1e-5:
+        raise RuntimeError(
+            "Environment reset does not match saved PSO start. Keep seed/config identical."
+        )
+    pid = DualLoopPID(env)
+    idx = 0
+    poses = [actual_start]
+    # 通过acc和omg，控制vel和deltta
+    vhist = [env.vel]
+    dhist = [env.deltta]
+    idxhist = [0]
+    result = "Step limit"
+    # 哈哈哈原来那么多相同的gear值用在这里了
+    # 按我的理解，gear_change_indices + 1开始变档（包括+1）
+    gear_change_indices = np.where(np.diff(ref_gear) != 0)[0]
+    # change_idx中的每一项是变档发生的时刻，按理说最多一次
+    change_idx = int(gear_change_indices[0] + 1) if len(gear_change_indices) else None
+
+    # 开始控制
+    for step in range(MAX_STEPS):
+        pos = env.carGeoLoc.reshape(2)
+        idx = nearest_index(pos, idx)  # 找最近的轨迹目标点
+        # Small lookahead in arc length, maintaining monotonic progress.
+        target_s = ref_s[idx] + LOOKAHEAD  # 看看加这一点到总steering全程的多少
+        # ref_s是一个单调递增数列？为什么？
+        # PSO中，steering与曲率正相关，Bezier曲线的曲率是单调的吗？
+        target_idx = min(np.searchsorted(ref_s, target_s), len(ref_s) - 1)
+        gear = int(ref_gear[target_idx])
+        # Stop at the cusp, then switch gear only after nearly stopping.
+        # 如果换挡存在，且最近目标点的索引在换挡之前
+        if change_idx is not None and idx < change_idx:
+            # cusp_dist可以等效为一种距离，如果其单调增的话？
+            cusp_dist = ref_s[change_idx] - ref_s[idx]
+            # 如果靠近了换挡点且速度较大，则强制停车
+            if cusp_dist < 0.08 and abs(env.vel) > GEAR_STOP_SPEED:
+                desired_speed = 0.0
+            else:
+                desired_speed = gear * min(CRUISE_SPEED, max(0.06, 0.65 * cusp_dist))
+        else:
+            remaining = ref_s[-1] - ref_s[idx]  # 剩余steering角
+            desired_speed = gear * min(CRUISE_SPEED, max(0.025, 0.8 * remaining))
+        # Stop and settle at the final target.
+        # 停车降速
+        if idx >= len(ref_xy) - 3:
+            desired_speed = np.clip(0.7 * np.linalg.norm(goal_saved[:2] - pos), 0, 0.12)
+            desired_speed *= int(ref_gear[-1])
+
+        # Path-frame cross-track error and heading error.
+        # 正式开始PID控制
+        # 核心代码，目标值的生成-------------------------------------------------
+        dx = ref_xy[target_idx] - pos
+        theta_ref = ref_theta[target_idx]
+        tangent = np.array([np.cos(theta_ref), np.sin(theta_ref)])
+        normal = np.array([-tangent[1], tangent[0]])
+        cross = float(np.dot(pos - ref_xy[target_idx], normal))
+        heading_error = wrap(theta_ref - env.theta)
+        # Desired yaw rate = path feedforward + feedback.
+        # Convert yaw-rate command to steering using signed vehicle velocity.
+        v_for_steer = env.vel if abs(env.vel) > 0.07 else (gear * 0.07)
+        yaw_ff = abs(desired_speed) * ref_kappa[target_idx]
+        yaw_cmd = yaw_ff + K_HEADING * heading_error - gear * K_CROSS_TRACK * cross
+        desired_delta = np.arctan(env.wheelbase * yaw_cmd / v_for_steer)
+        desired_delta = np.clip(desired_delta, env.delMin, env.delMax)
+        # 核心代码-------------------------------------------------------------
+
+        # PID生成的action作用于我的ParkingEnv
+        action = pid.command(desired_speed, desired_delta)
+        # 不再是强化学习算法，只在乎截断和终止
+        _, _, terminated, truncated, _ = env.step(action)
+        pose = np.array([*env.carGeoLoc.reshape(2), env.theta])
+        poses.append(pose)
+        vhist.append(env.vel)
+        dhist.append(env.deltta)
+        idxhist.append(idx)
+        if env.two_car_collide():
+            result = "Collision with parked car"
+            break
+        if env.wall_collide():
+            result = "Wall collision"
+            break
+        if terminated or truncated:
+            break
+    # 判断停车是否成功
+    # 我的ParkingEnv里面没有为success专门写函数，这里是基本上照抄了我的success标准
+    final_pos = np.linalg.norm(env.targetLoc.reshape(2) - env.carGeoLoc.reshape(2))
+    final_heading = abs(wrap(env.targetTheta - env.theta))
+    if final_pos <= 0.1 and final_heading <= np.deg2rad(20) and abs(env.vel) < 0.03:
+        result = "Success"
+    return (
+        np.asarray(poses),
+        np.asarray(vhist),
+        np.asarray(dhist),
+        np.asarray(idxhist),
+        result,
+    )
+
+
+def animate(env, poses, vhist, dhist, idxhist, result):
+    fig, (ax, signals) = plt.subplots(1, 2, figsize=(13, 6))
+    ax.set(
+        xlim=(0, env.parkSize),
+        ylim=(0, env.parkSize),
+        aspect="equal",
+        title="Bezier reference vs PID tracking",
+        xlabel="x",
+        ylabel="y",
+    )
+    ax.grid(True, alpha=0.3)
+    for v, col in [
+        (env.fourVertTarget, "limegreen"),
+        (env.fourVertObs1, "gray"),
+        (env.fourVertObs2, "gray"),
+    ]:
+        ax.add_patch(
+            PlotPolygon(v.T, closed=True, facecolor=col, edgecolor="k", alpha=0.4)
+        )
+    ax.plot(
+        ref_xy[:, 0], ref_xy[:, 1], "--", color="tab:orange", label="Bezier reference"
+    )
+    (actual,) = ax.plot([], [], color="tab:blue", lw=2, label="Actual path")
+    car = PlotPolygon(
+        polygon(poses[0, :2], poses[0, 2], env.carHeight, env.carWidth),
+        closed=True,
+        facecolor="royalblue",
+        edgecolor="black",
+        alpha=0.75,
+    )
+    ax.add_patch(car)
+    (heading,) = ax.plot([], [], "r-", lw=2)
+    (target,) = ax.plot([], [], "mo", ms=7)
+    info = ax.text(
+        0.02,
+        0.98,
+        "",
+        transform=ax.transAxes,
+        va="top",
+        bbox=dict(facecolor="white", alpha=0.8, edgecolor="none"),
+        fontsize=9,
+    )
+    ax.legend(fontsize=8)
+    t = np.arange(len(poses)) * env.timestep
+    signals.plot(t, vhist, label="Velocity (m/s)")
+    signals.plot(t, np.rad2deg(dhist), label="Steering angle (deg)")
+    signals.set(title="Controller signals", xlabel="Time (s)")
+    signals.grid(True, alpha=0.3)
+    signals.legend()
+
+    def update(i):
+        x, y, th = poses[i]
+        car.set_xy(polygon([x, y], th, env.carHeight, env.carWidth))
+        actual.set_data(poses[: i + 1, 0], poses[: i + 1, 1])
+        front = np.array([x, y]) + 0.5 * env.carHeight * np.array(
+            [np.cos(th), np.sin(th)]
+        )
+        heading.set_data([x, front[0]], [y, front[1]])
+        j = min(idxhist[i], len(ref_xy) - 1)
+        target.set_data([ref_xy[j, 0]], [ref_xy[j, 1]])
+        err = np.linalg.norm(ref_xy[j] - [x, y])
+        info.set_text(
+            f"Step: {i}/{len(poses)-1}\nReference index: {j}\n"
+            f"Position: ({x:.2f}, {y:.2f})\nHeading: {np.rad2deg(th):.1f} deg\n"
+            f"Velocity: {vhist[i]:.2f} m/s\nSteering: {np.rad2deg(dhist[i]):.1f} deg\n"
+            f"Cross-track distance: {err:.3f} m\nResult: {result}"
+        )
+        return car, actual, heading, target, info
+
+    ani = FuncAnimation(
+        fig, update, frames=len(poses), interval=50, repeat=False, blit=False
+    )
+    fig.tight_layout()
+    plt.show()
+    return ani
+
+
+if __name__ == "__main__":
+    env = ParkingEnv(**ENV_CONFIG)
+    poses, vhist, dhist, idxhist, result = run(env)
+    print("PID result:", result)
+    print("Steps:", len(poses) - 1)
+    print(
+        "Final position error:",
+        np.linalg.norm(env.targetLoc.reshape(2) - env.carGeoLoc.reshape(2)),
+    )
+    print(
+        "Final heading error (deg):", abs(np.rad2deg(wrap(env.targetTheta - env.theta)))
+    )
+    ani = animate(env, poses, vhist, dhist, idxhist, result)
+    env.close()
