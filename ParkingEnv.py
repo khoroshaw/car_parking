@@ -615,7 +615,7 @@ class ParkingEnv(gym.Env):
     def step(self, action):
         self.stepCnt += 1
         # 时间截断
-        truncated = self.stepCnt >= 1000
+        truncated = self.stepCnt >= 3000
 
         # 运动学模型，瞬时值
         # 会通过算法保证其是在各自范围中，范围均为[-1, 1]
@@ -669,8 +669,8 @@ class ParkingEnv(gym.Env):
         parking_complete = (
             True
             if (
-                (np.abs(delThetaAtan2) <= (np.deg2rad(20)))
-                and (delLocOrd2 <= 0.1)
+                (np.abs(delThetaAtan2) <= (np.deg2rad(10)))
+                and (delLocOrd2 <= 0.05)
                 and (np.abs(self.vel) < 0.03)  # 停车时车速要小
             )
             else False

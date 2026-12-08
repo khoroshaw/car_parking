@@ -24,20 +24,20 @@ ENV_CONFIG = {
     "velMax": 0.5,
     "delMin": -np.pi / 4,
     "delMax": np.pi / 4,
-    "accMin": -0.3,
-    "accMax": 0.3,
+    "accMin": -3,
+    "accMax": 3,
     "omgMin": -np.pi / 8,
     "omgMax": np.pi / 8,
     "timestep": 0.1,
 }
-SEED = 406
+SEED = 406  # 406, 613
 N_PARTICLES = 48
 N_ITERATIONS = 120
-N_SAMPLES_PER_SEGMENT = 100
+N_SAMPLES_PER_SEGMENT = 150
 # The planner evaluates all four two-segment gear combinations.
 # 本算法只打算用2条Bezier曲线实现从随机初始点到理想终点
-# 所以换挡只可能是这4中情况
-GEAR_OPTIONS = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+# 所以换挡只可能有4种情况，同时又是个倒车算法，因此只剩2种
+GEAR_OPTIONS = [(1, -1), (-1, -1)]
 RNG = np.random.default_rng(SEED)
 
 
@@ -210,7 +210,7 @@ def evaluate(env, start, goal, params, gears):
         return 1e7, samples, (c1, c2)
     # 这里可以看出，ChatGPT狠狠地抑制了碰撞和越界的情况
     cost = length + 1.2 * smooth + 1000 * collision + 2000 * curvature_excess**2
-    return cost, samples, (c1, c2)
+    return cost, samples, (c1, c2), length, smooth, collision, curvature_excess
 
 
 def main():
@@ -261,14 +261,20 @@ def main():
                 # 变量赋值，仍然需要copy，否则只是对pbest[gi]的引用
                 gbest = pbest[gi].copy()
             history.append(gcost)
-        cost, samples, controls = evaluate(env, start, goal, gbest, gears)
+        cost, samples, controls, best_len, best_smoo, best_coll, best_curv = evaluate(
+            env, start, goal, gbest, gears
+        )
         feasible = (
             route_collision(env, samples) == 0  # 无碰撞
             and np.max(np.abs(samples[:, 4]))
             <= abs(env.delMax)
             + 1e-5  # 无过limit的转向，因为Bezier曲线的圆弧真实汽车不一定可实现
         )
-        print(f"Gear {gears}: cost={cost:.3f}, feasible={feasible}")
+        print(
+            f"Gear {gears}: cost={cost:.3f}, feasible={feasible}\n"
+            f"cost details: length={best_len}, smooth={best_smoo}, "
+            f"collision={best_coll}, curvature_excess={best_curv}"
+        )
         if (
             best_overall is None  # 刚开始
             or (feasible and not best_overall["feasible"])  # 第一个可行解
@@ -287,6 +293,20 @@ def main():
 
     result = best_overall
     samples = result["samples"]
+    np.savez(
+        "./2nd_small_success/pso_bezier_trajectory_" + str(SEED) + ".npz",
+        trajectory=samples,
+        start_pose=start,
+        goal_pose=goal,
+        control1=result["controls"][0],
+        control2=result["controls"][1],
+        gears=np.asarray(result["gears"]),
+        cost=np.array(result["cost"]),
+        feasible=np.array(result["feasible"]),
+        cost_history=np.asarray(result["history"]),
+        seed=np.array(SEED),
+        env_config=np.array(ENV_CONFIG, dtype=object),
+    )
     np.savez(
         OUTPUT_FILE,
         trajectory=samples,

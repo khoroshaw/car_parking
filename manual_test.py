@@ -19,10 +19,10 @@ env = ParkingEnv(
     velMax=0.5,
     delMin=-np.pi / 4,
     delMax=np.pi / 4,
-    accMin=-0.3,
-    accMax=0.3,
-    omgMin=-np.pi / 12,
-    omgMax=np.pi / 12,
+    accMin=-3,
+    accMax=3,
+    omgMin=-np.pi / 8,
+    omgMax=np.pi / 8,
     timestep=0.1,
 )
 
