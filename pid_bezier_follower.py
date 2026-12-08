@@ -53,6 +53,7 @@ ref_theta = data["trajectory"][:, 2]
 ref_kappa = data["trajectory"][:, 3]
 ref_gear = data["trajectory"][:, -1]
 # 根据实验结果判断，这里应该是steering，转向角
+# steering值与曲率kappa和档位gear的乘积成正相关，决定car的行驶反向
 ref_s = data["trajectory"][:, -2]
 seed = int(data["seed"])
 start_saved = data["start_pose"]
@@ -149,7 +150,7 @@ def run(env):
     # 哈哈哈原来那么多相同的gear值用在这里了
     # 按我的理解，gear_change_indices + 1开始变档（包括+1）
     gear_change_indices = np.where(np.diff(ref_gear) != 0)[0]
-    # change_idx中的每一项是变档发生的时刻，按理说最多一次
+    # change_idx中的每一项是变档发生的时刻，最多只会有一个元素
     change_idx = int(gear_change_indices[0] + 1) if len(gear_change_indices) else None
 
     # 开始控制
@@ -157,23 +158,28 @@ def run(env):
         pos = env.carGeoLoc.reshape(2)
         idx = nearest_index(pos, idx)  # 找最近的轨迹目标点
         # Small lookahead in arc length, maintaining monotonic progress.
-        target_s = ref_s[idx] + LOOKAHEAD  # 看看加这一点到总steering全程的多少
-        # ref_s是一个单调递增数列？为什么？
-        # PSO中，steering与曲率正相关，Bezier曲线的曲率是单调的吗？
+        # steering和kappa均可在一段规则曲线内保持单调性
+        # target_s和LOOKAHEAD是在判断小未来范围内是否仍然单调
+        target_s = ref_s[idx] + LOOKAHEAD
         target_idx = min(np.searchsorted(ref_s, target_s), len(ref_s) - 1)
         gear = int(ref_gear[target_idx])
+
+        # 计算环路1目标值desired_speed
+        # 停车时，用的是carGeoLoc和TargetLoc之间的误差
+        # 过程中，用的是当前的ref deltta和本阶段的目标ref deltta之间的误差
+        # 只有在停车时，用到了当前的位置信息，其他时刻没有用到任何车子的实时信息
         # Stop at the cusp, then switch gear only after nearly stopping.
-        # 如果换挡存在，且最近目标点的索引在换挡之前
+        # 若未来存在换挡且未发生
         if change_idx is not None and idx < change_idx:
-            # cusp_dist可以等效为一种距离，如果其单调增的话？
+            # 距换挡时刻的steering角偏移量
             cusp_dist = ref_s[change_idx] - ref_s[idx]
-            # 如果靠近了换挡点且速度较大，则强制停车
+            # 如果接近换挡点且速度较大，则强制停车
             if cusp_dist < 0.08 and abs(env.vel) > GEAR_STOP_SPEED:
                 desired_speed = 0.0
-            else:
+            else:  # gear是target_idx的档位，已经是用未来值做目标值
                 desired_speed = gear * min(CRUISE_SPEED, max(0.06, 0.65 * cusp_dist))
-        else:
-            remaining = ref_s[-1] - ref_s[idx]  # 剩余steering角
+        else:  # 未来不存在换挡
+            remaining = ref_s[-1] - ref_s[idx]  # 剩余steering角偏移量
             desired_speed = gear * min(CRUISE_SPEED, max(0.025, 0.8 * remaining))
         # Stop and settle at the final target.
         # 停车降速
@@ -181,23 +187,34 @@ def run(env):
             desired_speed = np.clip(0.7 * np.linalg.norm(goal_saved[:2] - pos), 0, 0.12)
             desired_speed *= int(ref_gear[-1])
 
+        # 计算环路2目标值desired_delta
+        # 先利用（1）环路1目标值desired_speed，（2）阶段性位移误差值cross，（3）阶段性朝向角误差值heading_error
+        # 计算朝向值theta目标值yaw_cmd；这里（2）与（3）分别用到了car的实时xy和实时theta
+        # 再通过yaw_cmd与car的实时速度值vel（大多数情况）计算desired_delta
+        # 环路2其实是双闭环，yaw为外环，deltta为内环
         # Path-frame cross-track error and heading error.
-        # 正式开始PID控制
-        # 核心代码，目标值的生成-------------------------------------------------
-        dx = ref_xy[target_idx] - pos
+        # 该阶段距目标点的位置和朝向偏差值
         theta_ref = ref_theta[target_idx]
         tangent = np.array([np.cos(theta_ref), np.sin(theta_ref)])
+        # normal与tangent成+90度，位于tangent左侧
         normal = np.array([-tangent[1], tangent[0]])
+        # cross表示实际pos与ref_xy的偏移量与参考点的法向有向距离
         cross = float(np.dot(pos - ref_xy[target_idx], normal))
         heading_error = wrap(theta_ref - env.theta)
         # Desired yaw rate = path feedforward + feedback.
         # Convert yaw-rate command to steering using signed vehicle velocity.
+        # v_for_steer：实现转向的car运行速度，存在下限
         v_for_steer = env.vel if abs(env.vel) > 0.07 else (gear * 0.07)
+        # kappa * abs(v) = theta_dot，严格的数学定义
+        # 理想速度的绝对值 * 理想kappa，得到理想theta_dot，即yaw-rate，作为前馈项
         yaw_ff = abs(desired_speed) * ref_kappa[target_idx]
+        # 关于- gear * K_CROSS_TRACK * cross这一项：
+        # D档时，若cross > 0，车位于参考轨迹左侧，表示车头向左转太大，需要往右转点，即减小theta
+        # 其他三种情况以此类推
         yaw_cmd = yaw_ff + K_HEADING * heading_error - gear * K_CROSS_TRACK * cross
+        # 根据数学公式计算desired_delta
         desired_delta = np.arctan(env.wheelbase * yaw_cmd / v_for_steer)
         desired_delta = np.clip(desired_delta, env.delMin, env.delMax)
-        # 核心代码-------------------------------------------------------------
 
         # PID生成的action作用于我的ParkingEnv
         action = pid.command(desired_speed, desired_delta)

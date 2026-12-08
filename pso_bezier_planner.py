@@ -106,13 +106,15 @@ def sample_curve(control, gear):
     # For reverse motion, body yaw-rate has opposite sign to path curvature.
     # 由曲率的数学定义，kappa = dphi / ds；此处，phi是车子的等效车头朝向角
     # D档时，phi = theta，R档时，phi = theta + pi
-    # 故有theta_dot = kappa * v；
+    # 故有theta_dot = phi_dot = kappa * v；
     # 但是，根据这个定义，遍历一条曲线AB，从A到B与从B到A得到的kappa值相反，因为此处定义的ds恒正
-    # 所以实际上是theta_dot = kappa * abs(v)
-    # 但是对于car，v有正负之分，倒档R时走的是“负位移”，因此kappa要取负
+    # 所以实际上是theta_dot = phi_dot = kappa * abs(v)，即kappa = theta_dot / abs(v)
+    # 但是我们想用kappa替代theta_dot / v，因此需要在倒档R，即v < 0，时，给kappa取负
+    # 如此，计算得到的steering才是符合car物理的steering
+    # 比如开车倒车时，向左后转要将方向盘向左打；但同一条曲线如果是相同运动的正开，则需要向右打方向
     body_curvature = gear * curvature
     # 从而有：
-    # tan(delta) = L * kappa = L * theta_dot / v，与老师题目给出的公式一致
+    # tan(delta) = L * kappa' = L * theta_dot / v，与老师题目给出的公式一致
     steering = np.arctan(ENV_CONFIG["wheelbase"] * body_curvature)  # 转向角，(n, )
     # 所有(n, )转置.T之后再horizontal stack，(n, 6)，注意xy是2维
     return np.column_stack([xy, theta, curvature, steering, np.full(len(us), gear)])
