@@ -15,57 +15,67 @@ CANDIDATES = [ENV_DIR / "ParkingEnv.py"]
 ENV_FILE = next((p for p in CANDIDATES if p.exists()), CANDIDATES[0])
 ROUTE_FILE = ENV_DIR / "pso_bezier_trajectory.npz"
 ENV_CONFIG = {
-    "parkSize": 5,
-    "wheelbase": 0.8,
-    "carWidth": 0.5,
-    "carHeight": 1.0,
-    "velMin": -0.5,
-    "velMax": 0.5,
+    "parkSize": 15,
+    "wheelbase": 2.495,
+    "carWidth": 1.970,
+    "carHeight": 3.876,
+    "velMin": -1.5,
+    "velMax": 1.5,
     "delMin": -np.pi / 4,
     "delMax": np.pi / 4,
-    "accMin": -0.3,
-    "accMax": 0.3,
-    "omgMin": -np.pi / 8,
-    "omgMax": np.pi / 8,
+    "accMin": -3,
+    "accMax": 3,
+    "omgMin": -np.pi / 6,
+    "omgMax": np.pi / 6,
     "timestep": 0.1,
 }
 MAX_STEPS = 3000
-# Longitudinal speed loop: desired velocity -> acceleration
-KP_SPEED, KI_SPEED, KD_SPEED = 2.2, 0.08, 0.04
-# Steering loop: desired steering angle -> steering rate
-KP_STEER, KI_STEER, KD_STEER = 5.0, 0.0, 0.10
-# Path tracking guidance
-K_HEADING = 2.0
-K_CROSS_TRACK = 1.4
-CRUISE_SPEED = 0.32
-LOOKAHEAD = 0.10
-WAYPOINT_TOL = 0.055
-GEAR_STOP_SPEED = 0.035  # 换挡停车速度阈值，换挡时大于其值必停车
-
 # # Longitudinal speed loop: desired velocity -> acceleration
-# KP_SPEED, KI_SPEED, KD_SPEED = 10.2, 0.8, 2.4
+# KP_SPEED, KI_SPEED, KD_SPEED = 2.2, 0.08, 0.04
 # # Steering loop: desired steering angle -> steering rate
-# KP_STEER, KI_STEER, KD_STEER = 2.5, 1.5, 1.1
+# KP_STEER, KI_STEER, KD_STEER = 5.0, 0.0, 0.10
 # # Path tracking guidance
-# K_HEADING = 1.4
-# K_CROSS_TRACK = 3.0
+# K_HEADING = 2.0
+# K_CROSS_TRACK = 1.4
 # CRUISE_SPEED = 0.32
 # LOOKAHEAD = 0.10
 # WAYPOINT_TOL = 0.055
 # GEAR_STOP_SPEED = 0.035  # 换挡停车速度阈值，换挡时大于其值必停车
+
+# R_SPEED, N_SPEED = 0.5, 0.5
+# R_DELTA, N_DELTA = 0.5, 0.5
+
+# Longitudinal speed loop: desired velocity -> acceleration
+KP_SPEED, KI_SPEED, KD_SPEED = 12.2, 0.08, 0.04
+# Steering loop: desired steering angle -> steering rate
+KP_STEER, KI_STEER, KD_STEER = 5.0, 0.0, 0.10
+# Path tracking guidance
+K_HEADING = 6.0
+K_CROSS_TRACK = 1.4
+CRUISE_SPEED = 0.75
+LOOKAHEAD = 0.10
+WAYPOINT_TOL = 0.055
+GEAR_STOP_SPEED = 0.035  # 换挡停车速度阈值，换挡时大于其值必停车
+
+R_SPEED, N_SPEED = 0.9, 0.8
+R_DELTA, N_DELTA = 0.8, 0.8
 
 spec = importlib.util.spec_from_file_location("parking_env_module", ENV_FILE)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 ParkingEnv = module.ParkingEnv
 data = np.load(ROUTE_FILE)
-print(data)
 ref_xy = data["trajectory"][:, :2]
 ref_theta = data["trajectory"][:, 2]
 ref_kappa = data["trajectory"][:, 3]
 ref_gear = data["trajectory"][:, -1]
 # 轨迹弧长已有值
-ref_s = np.cumsum(np.linalg.norm(np.diff(ref_xy, axis=-1), ord=2, axis=-1), axis=-1)
+ref_s = np.concatenate(
+    [
+        np.array([0.0]),
+        np.cumsum(np.linalg.norm(np.diff(ref_xy, axis=0), ord=2, axis=-1), axis=0),
+    ]
+)
 seed = int(data["seed"])
 start_saved = data["start_pose"]
 goal_saved = data["goal_pose"]
@@ -134,12 +144,40 @@ class DualLoopPID:
         )
 
 
+class ATP:
+    def __init__(self, h, r, n):
+        self.x1 = 0.0
+        self.x2 = 0.0
+        self.h = h
+        self.r = r
+        self.h0 = n * self.h
+        self.d = self.r * self.h0
+        self.d0 = self.h0 * self.d
+
+    def fhan(self, x1, x2):
+        y = x1 + self.h0 * x2
+        a0 = np.sqrt(self.d * self.d + 8 * self.r * np.abs(y))
+        a = (
+            x2 + y / self.h0
+            if np.abs(y) <= self.h0
+            else x2 + (a0 - self.d) * np.sign(y) / 2
+        )
+        fhan_val = (
+            -self.r * a / self.d if np.abs(a) <= self.d0 else -self.r * np.sign(a)
+        )
+        return fhan_val
+
+    def update(self, desired_val):
+        self.x1 = self.x1 + self.h * self.x2
+        self.x2 = self.x2 + self.h * self.fhan(self.x1 - desired_val, self.x2)
+        return self.x1
+
+
 def nearest_index(position, last_index):
     # Restrict search to forward indices to prevent jumping backwards along path.
-    # 找上次点附近未来35个时间步中，离当前车的位置最近的点的idx作为新的目标值的索引
+    # 找上次点附近未来时间步中，离当前车的位置最近的点的idx作为新的目标值的索引
     # 毕竟车子不一定严格地按照Bezier曲线开
-    end = min(len(ref_xy), last_index + 35)
-    candidates = ref_xy[last_index:end]
+    candidates = ref_xy[last_index:]
     return last_index + int(np.argmin(np.sum((candidates - position) ** 2, axis=1)))
 
 
@@ -151,6 +189,8 @@ def run(env):
             "Environment reset does not match saved PSO start. Keep seed/config identical."
         )
     pid = DualLoopPID(env)
+    atp_speed = ATP(env.timestep, R_SPEED, N_SPEED)
+    atp_delta = ATP(env.timestep, R_DELTA, N_DELTA)
     idx = 0
     poses = [actual_start]
     # 通过acc和omg，控制vel和deltta
@@ -158,16 +198,18 @@ def run(env):
     dhist = [env.deltta]
     ahist = [env.acc]
     ohist = [env.omega]
-    dspeedhist = [0.0]
-    ddeltahist = [0.0]
+    dspeedhist = [[0.0, 0.0]]
+    ddeltahist = [[0.0, 0.0]]
     dyawhist = [0.0]
     idxhist = [0]
     result = "Step limit"
     # 哈哈哈原来那么多相同的gear值用在这里了
     # 按我的理解，gear_change_indices + 1开始变档（包括+1）
-    gear_change_indices = np.where(np.diff(ref_gear) != 0)[0]
-    # change_idx中的每一项是变档发生的时刻，最多只会有一个元素
-    change_idx = int(gear_change_indices[0] + 1) if len(gear_change_indices) else None
+    gear_change_indices = [idx_array for idx_array in np.where(np.diff(ref_gear) != 0)]
+    # gear_change_indices_array中的值，是已经换好档gear的时刻
+    gear_change_indices_array = (
+        np.array(gear_change_indices) + 1 if len(gear_change_indices) else None
+    )
 
     # 开始控制
     # 我能直接改变的是acc和omg
@@ -189,6 +231,14 @@ def run(env):
         # 只有在停车时，用到了当前的位置信息，其他时刻没有用到任何车子的实时信息
         # Stop at the cusp, then switch gear only after nearly stopping.
         # 若未来存在换挡且未发生
+        if len(gear_change_indices_array):
+            change_idx = (
+                int(gear_change_indices_array[gear_change_indices_array - idx > 0][0])
+                if len(gear_change_indices_array[gear_change_indices_array - idx > 0])
+                else None
+            )
+        else:
+            change_idx = None
         if change_idx is not None and idx < change_idx:
             # 距换挡时刻的轨迹弧长偏移量
             cusp_dist = ref_s[change_idx] - ref_s[idx]
@@ -235,8 +285,14 @@ def run(env):
         desired_delta = np.arctan(env.wheelbase * yaw_cmd / v_for_steer)
         desired_delta = np.clip(desired_delta, env.delMin, env.delMax)
 
+        # 不用担心ATP的desired值和原版的冲突，因为下一次循环desired值又会被覆盖
+        desired_speed_td = atp_speed.update(desired_speed)
+        desired_delta_td = atp_delta.update(desired_delta)
+        # desired_speed_td = desired_speed
+        # desired_delta_td = desired_delta
+
         # PID生成的action作用于我的ParkingEnv
-        action = pid.command(desired_speed, desired_delta)
+        action = pid.command(desired_speed_td, desired_delta_td)
         # 不再是强化学习算法，只在乎截断和终止
         _, _, terminated, truncated, _ = env.step(action)
         pose = np.array([*env.carGeoLoc.reshape(2), env.theta])
@@ -245,8 +301,8 @@ def run(env):
         dhist.append(env.deltta)
         ahist.append(action[0])
         ohist.append(action[1])
-        dspeedhist.append(desired_speed)
-        ddeltahist.append(desired_delta)
+        dspeedhist.append([desired_speed, desired_speed_td])
+        ddeltahist.append([desired_delta, desired_delta_td])
         dyawhist.append(yaw_ff)
         idxhist.append(idx)
         if env.two_car_collide():
@@ -261,8 +317,9 @@ def run(env):
     # 我的ParkingEnv里面没有为success专门写函数，这里是基本上照抄了我的success标准
     final_pos = np.linalg.norm(env.targetLoc.reshape(2) - env.carGeoLoc.reshape(2))
     final_heading = abs(wrap(env.targetTheta - env.theta))
-    if final_pos <= 0.05 and final_heading <= np.deg2rad(10) and abs(env.vel) < 0.03:
+    if final_pos <= 0.5 and final_heading <= np.deg2rad(10) and abs(env.vel) < 0.03:
         result = "Success"
+
     return (
         np.asarray(poses),
         np.asarray(vhist),
@@ -373,63 +430,69 @@ if __name__ == "__main__":
     )
     ani = animate(env, poses, vhist, dhist, idxhist, result)
 
-    # static_results
-    t = np.arange(len(poses)) * env.timestep
-    fig, (signal_vel, signal_acc) = plt.subplots(2, 1, figsize=(13, 12))
+    # # static_results
+    # t = np.arange(len(poses)) * env.timestep
+    # fig, (signal_vel, signal_acc) = plt.subplots(2, 1, figsize=(13, 12))
 
-    signal_vel.plot(t, vhist, label="Velocity (m/s)")
-    signal_vel.plot(t, dspeedhist, label="Desired velocity (m/s)")
-    signal_vel.set(title="Car velocity", xlabel="Time (s)")
-    signal_vel.grid(True, alpha=0.3)
-    signal_vel.legend()
+    # signal_vel.plot(t, vhist, label="Velocity (m/s)")
+    # signal_vel.plot(t, dspeedhist[:, 0], label="Desired velocity (m/s)")
+    # signal_vel.plot(t, dspeedhist[:, 1], label="Desired TD velocity (m/s)")
+    # signal_vel.set(title="Car velocity", xlabel="Time (s)")
+    # signal_vel.grid(True, alpha=0.3)
+    # signal_vel.legend()
 
-    signal_acc.plot(t, ahist, label="Acceleration (m/s^2)")
-    signal_acc.set(title="Car acceleration", xlabel="Time (s)")
-    signal_acc.grid(True, alpha=0.3)
-    signal_acc.legend()
+    # signal_acc.plot(t, ahist, label="Acceleration (m/s^2)")
+    # signal_acc.set(title="Car acceleration", xlabel="Time (s)")
+    # signal_acc.grid(True, alpha=0.3)
+    # signal_acc.legend()
 
-    plt.show()
+    # plt.show()
 
-    fig, (signal_del, signal_omg) = plt.subplots(2, 1, figsize=(13, 12))
+    # fig, (signal_del, signal_omg) = plt.subplots(2, 1, figsize=(13, 12))
 
-    signal_del.plot(t, np.rad2deg(dhist), label="Steering angle (deg)")
-    signal_del.plot(t, np.rad2deg(ddeltahist), label="Desired steering angle (deg)")
-    signal_del.set(title="Car steering angle", xlabel="Time (s)")
-    signal_del.grid(True, alpha=0.3)
-    signal_del.legend()
+    # signal_del.plot(t, np.rad2deg(dhist), label="Steering angle (deg)")
+    # signal_del.plot(
+    #     t, np.rad2deg(ddeltahist[:, 0]), label="Desired steering angle (deg)"
+    # )
+    # signal_del.plot(
+    #     t, np.rad2deg(ddeltahist[:, 1]), label="Desired TD steering angle (deg)"
+    # )
+    # signal_del.set(title="Car steering angle", xlabel="Time (s)")
+    # signal_del.grid(True, alpha=0.3)
+    # signal_del.legend()
 
-    signal_omg.plot(t, np.rad2deg(ohist), label="Steering angle rate (deg/s)")
-    signal_omg.set(title="Car steering angle rate", xlabel="Time (s)")
-    signal_omg.grid(True, alpha=0.3)
-    signal_omg.legend()
+    # signal_omg.plot(t, np.rad2deg(ohist), label="Steering angle rate (deg/s)")
+    # signal_omg.set(title="Car steering angle rate", xlabel="Time (s)")
+    # signal_omg.grid(True, alpha=0.3)
+    # signal_omg.legend()
 
-    plt.show()
+    # plt.show()
 
-    fig, (signal_x, signal_y, signal_theta) = plt.subplots(1, 3, figsize=(19.5, 6))
+    # fig, (signal_x, signal_y, signal_theta) = plt.subplots(1, 3, figsize=(19.5, 6))
 
-    signal_x.plot(t, poses[:, 0], label="Car x position (m)")
-    signal_x.plot(t, [ref_xy[i, 0] for i in idxhist], label="Target car x position (m)")
-    signal_x.set(title="Car Position Y", xlabel="Time (s)")
-    signal_x.grid(True, alpha=0.3)
-    signal_x.legend()
+    # signal_x.plot(t, poses[:, 0], label="Car x position (m)")
+    # signal_x.plot(t, [ref_xy[i, 0] for i in idxhist], label="Target car x position (m)")
+    # signal_x.set(title="Car Position Y", xlabel="Time (s)")
+    # signal_x.grid(True, alpha=0.3)
+    # signal_x.legend()
 
-    signal_y.plot(t, poses[:, 1], label="Car y position (m)")
-    signal_y.plot(t, [ref_xy[i, 1] for i in idxhist], label="Target car y position (m)")
-    signal_y.set(title="Car Position Y", xlabel="Time (s)")
-    signal_y.grid(True, alpha=0.3)
-    signal_y.legend()
+    # signal_y.plot(t, poses[:, 1], label="Car y position (m)")
+    # signal_y.plot(t, [ref_xy[i, 1] for i in idxhist], label="Target car y position (m)")
+    # signal_y.set(title="Car Position Y", xlabel="Time (s)")
+    # signal_y.grid(True, alpha=0.3)
+    # signal_y.legend()
 
-    signal_theta.plot(t, np.rad2deg(poses[:, 2]), label="Car yaw angle (deg)")
-    signal_theta.plot(
-        t,
-        [np.rad2deg(ref_theta[i]) for i in idxhist],
-        label="Target car yaw angle (deg)",
-    )
-    signal_theta.plot(t, np.rad2deg(dyawhist), label="Control car yaw angle (deg)")
-    signal_theta.set(title="Controller signals", xlabel="Time (s)")
-    signal_theta.grid(True, alpha=0.3)
-    signal_theta.legend()
+    # signal_theta.plot(t, np.rad2deg(poses[:, 2]), label="Car yaw angle (deg)")
+    # signal_theta.plot(
+    #     t,
+    #     [np.rad2deg(ref_theta[i]) for i in idxhist],
+    #     label="Target car yaw angle (deg)",
+    # )
+    # # signal_theta.plot(t, np.rad2deg(dyawhist), label="Control car yaw angle (deg)")
+    # signal_theta.set(title="Controller signals", xlabel="Time (s)")
+    # signal_theta.grid(True, alpha=0.3)
+    # signal_theta.legend()
 
-    plt.show()
+    # plt.show()
 
     env.close()

@@ -16,28 +16,25 @@ ENV_FILE = next((p for p in ENV_CANDIDATES if p.exists()), ENV_CANDIDATES[0])
 OUTPUT_FILE = Path(__file__).with_name("pso_bezier_trajectory.npz")
 
 ENV_CONFIG = {
-    "parkSize": 5,
-    "wheelbase": 0.8,
-    "carWidth": 0.5,
-    "carHeight": 1.0,
-    "velMin": -0.5,
-    "velMax": 0.5,
+    "parkSize": 15,
+    "wheelbase": 2.495,
+    "carWidth": 1.970,
+    "carHeight": 3.876,
+    "velMin": -1.5,
+    "velMax": 1.5,
     "delMin": -np.pi / 4,
     "delMax": np.pi / 4,
     "accMin": -3,
     "accMax": 3,
-    "omgMin": -np.pi / 8,
-    "omgMax": np.pi / 8,
+    "omgMin": -np.pi / 6,
+    "omgMax": np.pi / 6,
     "timestep": 0.1,
 }
-SEED = 406  # 406, 613
+SEED = 1018  # 1018
 N_PARTICLES = 48
-N_ITERATIONS = 120
-N_SAMPLES_PER_SEGMENT = 150
-# The planner evaluates all four two-segment gear combinations.
-# 本算法只打算用2条Bezier曲线实现从随机初始点到理想终点
-# 所以换挡只可能有4种情况，同时又是个倒车算法，因此只剩2种
-GEAR_OPTIONS = [(1, -1), (-1, -1)]
+N_ITERATIONS = 50
+N_SAMPLES_PER_SEGMENT = 300
+SAFETY_DISTANCE = 0.1
 RNG = np.random.default_rng(SEED)
 
 
@@ -88,11 +85,11 @@ def bezier_d2(c, u):
     return 6 * (1 - u) * (p2 - 2 * p1 + p0) + 6 * u * (p3 - 2 * p2 + p1)
 
 
-def sample_curve(control, gear):
+def sample_curve(control, gear, bezier_num):
     # 根据control给出的四个坐标点，和gear给出的D档或者R档模式
     # 计算出这一段四点定义的Bezier曲线的：
     # 坐标xy，车辆朝向角theta（即heading），曲率curvature，转向角steering，以及D或R档
-    us = np.linspace(0, 1, N_SAMPLES_PER_SEGMENT)  # (n, )
+    us = np.linspace(0, 1, N_SAMPLES_PER_SEGMENT // bezier_num)  # (n, )
     xy = np.array([bezier(control, u) for u in us])  # 坐标值，(n, 2)
     d1 = np.array([bezier_d1(control, u) for u in us])  # (n, 2)
     d2 = np.array([bezier_d2(control, u) for u in us])  # (n, 2)
@@ -120,31 +117,58 @@ def sample_curve(control, gear):
     return np.column_stack([xy, theta, curvature, steering, np.full(len(us), gear)])
 
 
-def build_controls(start, goal, params, gears):
+def build_controls(start, goal, params, gears):  # 小改
     # params为PSO的一个粒子选定的一个解
     # start，goal和gears均为已知
     # 某种程度上，gears（两曲线的档位）也可以认为是解的一维
-    # params拆解成：jx, jy, join_angle, l0, l1, l2, l3
-    # c1，c2，分别对应了，两条四点定义的Bezier曲线的四个点，所以一共定义了8个点
+    # params拆解成：jx, jy, join_angle, l0, l1, l2, l3s
     # 其中，两条Bezier曲线的连接点为(jx, jy)，切向角为join_angle
     # l1，l2，l3，l4分别与8个点其中的四个的位置判定有关
     # 简化版总结：PSO决定了从start到goal的轨迹
-    jx, jy, join_angle, l0, l1, l2, l3 = params
-    join = np.array([jx, jy])
-    start_xy = start[:2]
-    goal_xy = goal[:2]
+    start_list = [start[:2]]
+    end_list = []
+    joint_angle_list = [start[2]]
+    l0_list = [params[0]]
+    l1_list = [params[1]]
+
+    # 多条Bezier
+    bezier_num = len(params[2:]) // 5 + 1
+    for i in range(bezier_num - 1):
+        params_bezier_i = params[2 + i * 5 : 2 + (i + 1) * 5]
+        jx, jy, join_angle, l0, l1 = params_bezier_i
+        join = np.array([jx, jy])
+        start_list.append(join)
+        end_list.append(join)
+        joint_angle_list.append(join_angle)
+        l0_list.append(l0)
+        l1_list.append(l1)
+    end_list.append(goal[:2])
+    joint_angle_list.append(goal[2])
+
+    # 构建多条Bezier曲线
     # 两条Bezier曲线的起始点，共四个点所
     # 对应的汽车朝向角heading，即theta
-    t0 = start[2] if gears[0] > 0 else wrap(start[2] + np.pi)
-    t1 = join_angle
-    t2 = join_angle if gears[0] == gears[1] else wrap(join_angle + np.pi)
-    t3 = goal[2] if gears[1] > 0 else wrap(goal[2] + np.pi)
+    c_list = []
+    for i in range(bezier_num):
+        t0 = joint_angle_list[i] if gears[i] > 0 else wrap(joint_angle_list[i] + np.pi)
+        t1 = (
+            joint_angle_list[i + 1]
+            if gears[i] > 0
+            else wrap(joint_angle_list[i + 1] + np.pi)
+        )
 
-    # 两条Bezier曲线的8个点的确立，分别送入c1与c2
-    unit = lambda a: np.array([np.cos(a), np.sin(a)])
-    c1 = np.array([start_xy, start_xy + l0 * unit(t0), join - l1 * unit(t1), join])
-    c2 = np.array([join, join + l2 * unit(t2), goal_xy - l3 * unit(t3), goal_xy])
-    return c1, c2
+        # 两条Bezier曲线的8个点的确立，分别送入c1与c2
+        unit = lambda a: np.array([np.cos(a), np.sin(a)])
+        c1 = np.array(
+            [
+                start_list[i],
+                start_list[i] + l0_list[i] * unit(t0),
+                end_list[i] - l1_list[i] * unit(t1),
+                end_list[i],
+            ]
+        )
+        c_list.append(c1)
+    return c_list
 
 
 def vehicle_corners(x, y, theta):
@@ -161,35 +185,64 @@ def vehicle_corners(x, y, theta):
     return local @ np.array([[c, -s], [s, c]]).T + np.array([x, y])
 
 
-def route_collision(env, samples):
+def route_collision_and_safety(env, samples):
     # 返回PSO生成的轨迹与wall和obsCar的碰撞次数
     from shapely.geometry import Polygon, box
 
     boundary = box(0, 0, env.parkSize, env.parkSize)
     obstacles = [Polygon(env.fourVertObs1.T), Polygon(env.fourVertObs2.T)]
     count = 0
+    minimum_safety = 0.0
     for row in samples:
+        # 判断碰撞
         footprint = Polygon(vehicle_corners(*row[:3]))  # 即x，y，theta
         if not boundary.contains(footprint) or any(
             footprint.intersects(o) for o in obstacles
         ):
             count += 1
-    return count
+        # else:  # 无碰撞
+        #     # 计算距离障碍物的最小距离
+        #     x, y, theta = row[:3]
+        #     four_vert = vehicle_corners(x, y, theta)
+        #     to_obs_car = env.calcCarObs(four_vert.T)
+        #     x_min = np.min(four_vert[:, 0])
+        #     x_max = np.max(four_vert[:, 0])
+        #     y_min = np.min(four_vert[:, 1])
+        #     y_max = np.max(four_vert[:, 1])
+        #     to_wall = np.array(
+        #         [x_min, env.parkSize - x_max, y_min, env.parkSize - y_max]
+        #     )
+        #     to_obs_dis = np.concatenate((to_wall, to_obs_car))
+        #     not_safe_terms = to_obs_dis < SAFETY_DISTANCE
+        #     min_disance = (
+        #         -np.min(to_obs_dis[not_safe_terms] - SAFETY_DISTANCE)
+        #         if len(to_obs_dis[not_safe_terms])
+        #         else 0
+        #     )
+        #     minimum_safety += min_disance
+
+    return count, minimum_safety
 
 
 def evaluate(env, start, goal, params, gears):
     # 返回此套params&gears下，得到的Bezier曲线的代价cost，以及曲线本身和相关的control
-    # 估计是fitness function的一部分
-    c1, c2 = build_controls(start, goal, params, gears)
-    # a，b：build_controls生成的四点定义的Bezier曲线两部分的近似轨迹
-    # gears的四种切换模式似乎是PSO试出来的
-    a = sample_curve(c1, gears[0])
-    b = sample_curve(c2, gears[1])
+    c_list = build_controls(start, goal, params, gears)
+    if len(c_list) != len(gears):
+        raise RuntimeError(
+            f"Contorls ({len(c_list)}) and gears ({len(gears)}) do not match. "
+        )
+
+    bezier_num = len(c_list)
+    curve_list = []
+    for i in range(bezier_num):
+        a = sample_curve(c_list[i], gears[i], bezier_num)
+        curve_list.append(a)
+
     # Remove duplicate join sample.
     # samples：两半拼成一条轨迹，vertical stack，(2 * n, 6)，注意xy是2维
-    samples = np.vstack([a, b[1:]])
+    samples = np.vstack((curve_list[0], *[curve[1:] for curve in curve_list[1:]]))
     # collision：与障碍物的碰撞次数
-    collision = route_collision(env, samples)
+    collision, safety_dis = route_collision_and_safety(env, samples)
     # length：近似轨道的总长度
     length = np.sum(np.linalg.norm(np.diff(samples[:, :2], axis=0), axis=1))
 
@@ -207,10 +260,34 @@ def evaluate(env, start, goal, params, gears):
     # Discourage degenerate curves and control handles.
     # 无效轨迹
     if np.min(np.linalg.norm(np.diff(samples[:, :2], axis=0), axis=1)) < 1e-6:
-        return 1e7, samples, (c1, c2)
+        return (
+            1e7,
+            samples,
+            c_list,
+            length,
+            smooth,
+            collision,
+            safety_dis,
+            curvature_excess,
+        )
     # 这里可以看出，ChatGPT狠狠地抑制了碰撞和越界的情况
-    cost = length + 1.2 * smooth + 1000 * collision + 2000 * curvature_excess**2
-    return cost, samples, (c1, c2), length, smooth, collision, curvature_excess
+    cost = (
+        length
+        + 1.2 * smooth
+        + 100 * safety_dis
+        + 1000 * collision
+        + 2000 * curvature_excess**2
+    )
+    return (
+        cost,
+        samples,
+        c_list,
+        length,
+        smooth,
+        collision,
+        safety_dis,
+        curvature_excess,
+    )
 
 
 def main():
@@ -223,83 +300,129 @@ def main():
     rng = np.random.default_rng(SEED)
     best_overall = None
 
-    # Bounds around the parking lot. Handle lengths are constrained positive.
-    # jx, jy, join_angle, l0, l1, l2, l3，均与Bezier曲线的轨迹有关
-    lower = np.array([0.15, 0.15, -np.pi, 0.08, 0.08, 0.08, 0.08])
-    upper = np.array(
-        [env.parkSize - 0.15, env.parkSize - 0.15, np.pi, 1.6, 1.6, 1.6, 1.6]
-    )
+    # 多加一个单Bezier曲线的loop；实际上感觉可以一直搞下去
+    bezier_num = 0
+    feasible = False
+    while 1:
+        bezier_num += 1
+        if bezier_num > 4:
+            print("Too many Beziers, using suboptimal trajectories.")
+            break
 
-    for gears in GEAR_OPTIONS:
-        pos = rng.uniform(lower, upper, (N_PARTICLES, 7))
-        vel = rng.uniform(-0.12, 0.12, pos.shape)
+        # 建立上下界
+        # 拼接点坐标及朝向角
+        # 第一条Bezier的上下界
+        lower_list = [0.08, 0.08]
+        upper_list = [1.6, 1.6]
+        for i in range(bezier_num - 1):
+            lower_list.extend([0.15, 0.15, -np.pi])
+            upper_list.extend([env.parkSize - 0.15, env.parkSize - 0.15, np.pi])
+        # 每条Bezier曲线需要的另外两个点的l的范围
+        for i in range(bezier_num - 1):
+            lower_list.extend([0.08, 0.08])
+            upper_list.extend([1.6, 1.6])
 
-        # 跟课上教的一样，分别定义每个个体的最优解pbest，对应的适应度函数值pcost（第0维索引对应每个个体）
-        # 以及集体的最优解gbest和适应度函数值gcost
-        pbest = pos.copy()
-        pcost = np.array([evaluate(env, start, goal, x, gears)[0] for x in pos])
-        gi = int(np.argmin(pcost))
-        gbest = pbest[gi].copy()
-        gcost = float(pcost[gi])
-        history = [gcost]
-        for it in range(N_ITERATIONS):
-            r1 = rng.random(pos.shape)
-            r2 = rng.random(pos.shape)
-            # PSO更新公式，ChatGPT在这里加了clipping的处理
-            vel = 0.72 * vel + 1.45 * r1 * (pbest - pos) + 1.45 * r2 * (gbest - pos)
-            vel = np.clip(vel, -0.25, 0.25)
-            pos = np.clip(pos + vel, lower, upper)
-            costs = np.array([evaluate(env, start, goal, x, gears)[0] for x in pos])
-            # 代价更小的更新pbest和pcost
-            mask = costs < pcost
-            # 切片赋值，直接从pos的地址赋值给pbest的地址，无需copy
-            pbest[mask] = pos[mask]
-            pcost[mask] = costs[mask]
+        # Bounds around the parking lot. Handle lengths are constrained positive.
+        # jx, jy, join_angle, l0, l1, l2, l3，均与Bezier曲线的轨迹有关
+        lower = np.array(lower_list)
+        upper = np.array(upper_list)
+
+        # 建立档位模式，保证最后一档为倒档R
+        gear_options = []
+        for i in range(2 ** (bezier_num - 1)):
+            gear_i = []
+            t_i = i
+            for j in range(bezier_num - 1):
+                gear_i.append(1 if (t_i % 2 == 1) else -1)
+                t_i = t_i // 2
+            gear_i.append(-1)
+            gear_options.append(gear_i)
+
+        for gears in gear_options:
+            pos = rng.uniform(lower, upper, (N_PARTICLES, len(lower_list)))
+            vel = rng.uniform(-0.12, 0.12, pos.shape)
+
+            # 跟课上教的一样，分别定义每个个体的最优解pbest，对应的适应度函数值pcost（第0维索引对应每个个体）
+            # 以及集体的最优解gbest和适应度函数值gcost
+            pbest = pos.copy()
+            pcost = np.array([evaluate(env, start, goal, x, gears)[0] for x in pos])
             gi = int(np.argmin(pcost))
-            if pcost[gi] < gcost:
-                gcost = float(pcost[gi])
-                # 变量赋值，仍然需要copy，否则只是对pbest[gi]的引用
-                gbest = pbest[gi].copy()
-            history.append(gcost)
-        cost, samples, controls, best_len, best_smoo, best_coll, best_curv = evaluate(
-            env, start, goal, gbest, gears
-        )
-        feasible = (
-            route_collision(env, samples) == 0  # 无碰撞
-            and np.max(np.abs(samples[:, 4]))
-            <= abs(env.delMax)
-            + 1e-5  # 无过limit的转向，因为Bezier曲线的圆弧真实汽车不一定可实现
-        )
-        print(
-            f"Gear {gears}: cost={cost:.3f}, feasible={feasible}\n"
-            f"cost details: length={best_len}, smooth={best_smoo}, "
-            f"collision={best_coll}, curvature_excess={best_curv}"
-        )
-        if (
-            best_overall is None  # 刚开始
-            or (feasible and not best_overall["feasible"])  # 第一个可行解
-            or (
-                feasible == best_overall["feasible"] and cost < best_overall["cost"]
-            )  # 最佳可行解
-        ):
-            best_overall = {
-                "cost": cost,
-                "samples": samples,
-                "controls": controls,
-                "gears": gears,
-                "history": history,
-                "feasible": feasible,
-            }
+            gbest = pbest[gi].copy()
+            gcost = float(pcost[gi])
+            history = [gcost]
+            for it in range(N_ITERATIONS):
+                r1 = rng.random(pos.shape)
+                r2 = rng.random(pos.shape)
+                # PSO更新公式，ChatGPT在这里加了clipping的处理
+                vel = 0.72 * vel + 1.45 * r1 * (pbest - pos) + 1.45 * r2 * (gbest - pos)
+                vel = np.clip(vel, -0.25, 0.25)
+                pos = np.clip(pos + vel, lower, upper)
+                costs = np.array([evaluate(env, start, goal, x, gears)[0] for x in pos])
+                # 代价更小的更新pbest和pcost
+                mask = costs < pcost
+                # 切片赋值，直接从pos的地址赋值给pbest的地址，无需copy
+                pbest[mask] = pos[mask]
+                pcost[mask] = costs[mask]
+                gi = int(np.argmin(pcost))
+                if pcost[gi] < gcost:
+                    gcost = float(pcost[gi])
+                    # 变量赋值，仍然需要copy，否则只是对pbest[gi]的引用
+                    gbest = pbest[gi].copy()
+                history.append(gcost)
+            (
+                cost,
+                samples,
+                controls,
+                best_len,
+                best_smooth,
+                best_collision,
+                best_safety,
+                best_curv,
+            ) = evaluate(env, start, goal, gbest, gears)
+            feasible = (
+                best_collision == 0  # 无碰撞
+                and np.max(np.abs(samples[:, 4]))
+                <= abs(env.delMax)
+                + 1e-5  # 无过limit的转向，因为Bezier曲线的圆弧真实汽车不一定可实现
+            )
+            print(
+                f"Number of Bezier curves: {bezier_num}\n"
+                f"Gear {gears}: cost={cost:.3f}, feasible={feasible}\n"
+                f"Cost details: length={best_len:.2f}, smooth={best_smooth:.2f}, "
+                f"collision={best_collision:.2f}, safety_disance={best_safety:.2f}, "
+                f"curvature_excess={best_curv:.2f}\n"
+                f"Feasibility details: collision avoidance: {best_collision == 0}, "
+                f"steering limit observed: {np.max(np.abs(samples[:, 4])) <= abs(env.delMax) + 1e-5}"
+            )
+            if (
+                best_overall is None  # 刚开始
+                or (feasible and not best_overall["feasible"])  # 第一个可行解
+                or (
+                    feasible == best_overall["feasible"] and cost < best_overall["cost"]
+                )  # 最优解，在存在可行解的条件下是最优可行解
+            ):
+                best_overall = {
+                    "cost": cost,
+                    "samples": samples,
+                    "controls": controls,
+                    "gears": gears,
+                    "history": history,
+                    "feasible": feasible,
+                    "beziers": bezier_num,
+                }
+        if best_overall["feasible"]:
+            print(f"Found feasible solution with {bezier_num} Bezier(s).")
+            break
+        print(f"No feasible solution with {bezier_num} Bezier(s).")
 
     result = best_overall
     samples = result["samples"]
     np.savez(
         "./2nd_small_success/pso_bezier_trajectory_" + str(SEED) + ".npz",
         trajectory=samples,
+        beziers=result["beziers"],
         start_pose=start,
         goal_pose=goal,
-        control1=result["controls"][0],
-        control2=result["controls"][1],
         gears=np.asarray(result["gears"]),
         cost=np.array(result["cost"]),
         feasible=np.array(result["feasible"]),
@@ -310,10 +433,9 @@ def main():
     np.savez(
         OUTPUT_FILE,
         trajectory=samples,
+        beziers=result["beziers"],
         start_pose=start,
         goal_pose=goal,
-        control1=result["controls"][0],
-        control2=result["controls"][1],
         gears=np.asarray(result["gears"]),
         cost=np.array(result["cost"]),
         feasible=np.array(result["feasible"]),

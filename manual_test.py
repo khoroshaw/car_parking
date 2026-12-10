@@ -11,18 +11,18 @@ from ParkingEnv import ParkingEnv
 # ============================================================
 
 env = ParkingEnv(
-    parkSize=5,
-    wheelbase=0.8,
-    carWidth=0.5,
-    carHeight=1.0,
-    velMin=-0.5,
-    velMax=0.5,
+    parkSize=15,
+    wheelbase=2.495,
+    carWidth=1.970,
+    carHeight=3.876,
+    velMin=-1.5,
+    velMax=1.5,
     delMin=-np.pi / 4,
     delMax=np.pi / 4,
     accMin=-3,
     accMax=3,
-    omgMin=-np.pi / 8,
-    omgMax=np.pi / 8,
+    omgMin=-np.pi / 6,
+    omgMax=np.pi / 6,
     timestep=0.1,
 )
 

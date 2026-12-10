@@ -133,21 +133,18 @@ class ParkingEnv(gym.Env):
             dtype=np.float64,
         )  # [a, omega]
 
-    def calcCarWall(self):
+    def calcCarWall(self, car_geo_loc, thet):
         # ChatGPT建议使用ray boundary的算法
         # 每条垂线计算xy分别等于0，parkSize的情况
-        x0 = self.carGeoLoc[0]
-        y0 = self.carGeoLoc[1]
+        x0 = car_geo_loc[0]
+        y0 = car_geo_loc[1]
+        thet = self.theta
 
         # 方向列表
         dir_list = []
-        dir_head = np.array(
-            [[np.cos(self.theta)], [np.sin(self.theta)]], dtype=np.float64
-        )
+        dir_head = np.array([[np.cos(thet)], [np.sin(thet)]], dtype=np.float64)
         dir_tail = -dir_head
-        dir_port = np.array(
-            [[-np.sin(self.theta)], [np.cos(self.theta)]], dtype=np.float64
-        )  # 左舷
+        dir_port = np.array([[-np.sin(thet)], [np.cos(thet)]], dtype=np.float64)  # 左舷
         dir_starboard = -dir_port  # 右舷
         dir_list.append(dir_head)
         dir_list.append(dir_tail)
@@ -224,7 +221,8 @@ class ParkingEnv(gym.Env):
         dis_vec = ap - rat_ab
         return np.linalg.norm(dis_vec, ord=2)
 
-    def calcCarObs(self):
+    def calcCarObs(self, four_vert):
+        four_vert = self.fourVert
         has_car_collide = self.two_car_collide()
         if has_car_collide:
             return np.array([0, 0], dtype=np.float64)
@@ -238,14 +236,14 @@ class ParkingEnv(gym.Env):
                 for idx_vert_obs in range(4):
                     vert_obs1 = obs_vert[:, idx_vert_obs].transpose()
                     vert_obs2 = obs_vert[:, (idx_vert_obs + 1) % 4].transpose()
-                    for vert_car in self.fourVert.transpose():
+                    for vert_car in four_vert.transpose():
                         dis_vert = self.calcVertEdgeDis(vert_car, vert_obs1, vert_obs2)
                         if dis_vert < min_dis:
                             min_dis = dis_vert
                 # 障碍车点到车
                 for idx_vert_car in range(4):
-                    vert_car1 = self.fourVert[:, idx_vert_car].transpose()
-                    vert_car2 = self.fourVert[:, (idx_vert_car + 1) % 4].transpose()
+                    vert_car1 = four_vert[:, idx_vert_car].transpose()
+                    vert_car2 = four_vert[:, (idx_vert_car + 1) % 4].transpose()
                     for vert_obs in obs_vert.transpose():
                         dis_vert = self.calcVertEdgeDis(vert_obs, vert_car1, vert_car2)
                         if dis_vert < min_dis:
@@ -285,10 +283,10 @@ class ParkingEnv(gym.Env):
         ObsCarDir = np.vstack([obs1DirRot, obs2DirRot]).reshape(4)
 
         # 到墙距离
-        toWallDis = self.calcCarWall()
+        toWallDis = self.calcCarWall(self.carGeoLoc, self.theta)
 
         # 到障碍车距离
-        toObsCar = self.calcCarObs()
+        toObsCar = self.calcCarObs(self.fourVert)
 
         # # normalize the observation
         # # min-max normalization
@@ -461,16 +459,16 @@ class ParkingEnv(gym.Env):
         if rand_num % 2 == 0:  # 倒车入库
             # 目标位置与朝向
             self.targetLoc = np.array(
-                [self.parkSize / 2, self.carHeight / 2 + 0.1], dtype=np.float64
+                [self.parkSize / 2, self.carHeight / 2 + 1], dtype=np.float64
             ).reshape((2, 1))
             self.targetTheta = np.pi / 2
 
             # 障碍车规则的位置，竖着停的
             self.obs1Loc = np.array(
-                [self.parkSize / 2 - self.carWidth, self.carHeight / 2 + 0.1]
+                [self.parkSize / 2 - self.carWidth, self.carHeight / 2 + 1]
             ).reshape((2, 1))
             self.obs2Loc = np.array(
-                [self.parkSize / 2 + self.carWidth, self.carHeight / 2 + 0.1]
+                [self.parkSize / 2 + self.carWidth, self.carHeight / 2 + 1]
             ).reshape((2, 1))
 
             # 车距拉大一点
@@ -484,16 +482,16 @@ class ParkingEnv(gym.Env):
         else:  # 侧方停车
             # 目标位置与朝向
             self.targetLoc = np.array(
-                [self.parkSize / 2, self.carWidth / 2 + 0.1], dtype=np.float64
+                [self.parkSize / 2, self.carWidth / 2 + 1], dtype=np.float64
             ).reshape((2, 1))
             self.targetTheta = 0.0
 
             # 障碍车规则的位置，竖着停的
             self.obs1Loc = np.array(
-                [self.parkSize / 2 - self.carHeight, self.carWidth / 2 + 0.1]
+                [self.parkSize / 2 - self.carHeight, self.carWidth / 2 + 1]
             ).reshape((2, 1))
             self.obs2Loc = np.array(
-                [self.parkSize / 2 + self.carHeight, self.carWidth / 2 + 0.1]
+                [self.parkSize / 2 + self.carHeight, self.carWidth / 2 + 1]
             ).reshape((2, 1))
 
             # 车距拉大一点
@@ -670,7 +668,7 @@ class ParkingEnv(gym.Env):
             True
             if (
                 (np.abs(delThetaAtan2) <= (np.deg2rad(10)))
-                and (delLocOrd2 <= 0.05)
+                and (delLocOrd2 <= 0.5)
                 and (np.abs(self.vel) < 0.03)  # 停车时车速要小
             )
             else False
@@ -727,9 +725,9 @@ class ParkingEnv(gym.Env):
         # 取距离car最近的障碍物
         safe_distance = 0.1
         # 到墙距离
-        to_wall = self.calcCarWall()
+        to_wall = self.calcCarWall(self.carGeoLoc, self.theta)
         # 到障碍车距离
-        to_obs_car = self.calcCarObs()
+        to_obs_car = self.calcCarObs(self.fourVert)
         obs_dis_array = np.hstack([to_wall, to_obs_car])
         rew_obstacle = (
             -10 * (safe_distance - np.min(obs_dis_array).item())
