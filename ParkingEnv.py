@@ -448,6 +448,9 @@ class ParkingEnv(gym.Env):
             self.theta = 7 * np.pi / 18
             self.calc_four_vertices_loc()
 
+    def set_deltta(self, deltta):
+        self.deltta = deltta
+
     def reset(self, seed: Optional[int] = None, options: Optional[dict] = None):
         super().reset(seed=seed)
         self.stepCnt = 0

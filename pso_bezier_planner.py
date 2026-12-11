@@ -30,11 +30,11 @@ ENV_CONFIG = {
     "omgMax": np.pi / 6,
     "timestep": 0.1,
 }
-SEED = 1018  # 1018
+SEED = 529  # 1018, 529
 N_PARTICLES = 48
 N_ITERATIONS = 50
 N_SAMPLES_PER_SEGMENT = 300
-SAFETY_DISTANCE = 0.1
+large_omg_cmdTANCE = 0.1
 RNG = np.random.default_rng(SEED)
 
 
@@ -185,14 +185,13 @@ def vehicle_corners(x, y, theta):
     return local @ np.array([[c, -s], [s, c]]).T + np.array([x, y])
 
 
-def route_collision_and_safety(env, samples):
+def route_collision(env, samples):
     # 返回PSO生成的轨迹与wall和obsCar的碰撞次数
     from shapely.geometry import Polygon, box
 
     boundary = box(0, 0, env.parkSize, env.parkSize)
     obstacles = [Polygon(env.fourVertObs1.T), Polygon(env.fourVertObs2.T)]
     count = 0
-    minimum_safety = 0.0
     for row in samples:
         # 判断碰撞
         footprint = Polygon(vehicle_corners(*row[:3]))  # 即x，y，theta
@@ -200,28 +199,7 @@ def route_collision_and_safety(env, samples):
             footprint.intersects(o) for o in obstacles
         ):
             count += 1
-        # else:  # 无碰撞
-        #     # 计算距离障碍物的最小距离
-        #     x, y, theta = row[:3]
-        #     four_vert = vehicle_corners(x, y, theta)
-        #     to_obs_car = env.calcCarObs(four_vert.T)
-        #     x_min = np.min(four_vert[:, 0])
-        #     x_max = np.max(four_vert[:, 0])
-        #     y_min = np.min(four_vert[:, 1])
-        #     y_max = np.max(four_vert[:, 1])
-        #     to_wall = np.array(
-        #         [x_min, env.parkSize - x_max, y_min, env.parkSize - y_max]
-        #     )
-        #     to_obs_dis = np.concatenate((to_wall, to_obs_car))
-        #     not_safe_terms = to_obs_dis < SAFETY_DISTANCE
-        #     min_disance = (
-        #         -np.min(to_obs_dis[not_safe_terms] - SAFETY_DISTANCE)
-        #         if len(to_obs_dis[not_safe_terms])
-        #         else 0
-        #     )
-        #     minimum_safety += min_disance
-
-    return count, minimum_safety
+    return count
 
 
 def evaluate(env, start, goal, params, gears):
@@ -242,7 +220,7 @@ def evaluate(env, start, goal, params, gears):
     # samples：两半拼成一条轨迹，vertical stack，(2 * n, 6)，注意xy是2维
     samples = np.vstack((curve_list[0], *[curve[1:] for curve in curve_list[1:]]))
     # collision：与障碍物的碰撞次数
-    collision, safety_dis = route_collision_and_safety(env, samples)
+    collision = route_collision(env, samples)
     # length：近似轨道的总长度
     length = np.sum(np.linalg.norm(np.diff(samples[:, :2], axis=0), axis=1))
 
@@ -267,17 +245,10 @@ def evaluate(env, start, goal, params, gears):
             length,
             smooth,
             collision,
-            safety_dis,
             curvature_excess,
         )
     # 这里可以看出，ChatGPT狠狠地抑制了碰撞和越界的情况
-    cost = (
-        length
-        + 1.2 * smooth
-        + 100 * safety_dis
-        + 1000 * collision
-        + 2000 * curvature_excess**2
-    )
+    cost = length + 1.2 * smooth + 1000 * collision + 2000 * curvature_excess**2
     return (
         cost,
         samples,
@@ -285,7 +256,6 @@ def evaluate(env, start, goal, params, gears):
         length,
         smooth,
         collision,
-        safety_dis,
         curvature_excess,
     )
 
@@ -305,7 +275,7 @@ def main():
     feasible = False
     while 1:
         bezier_num += 1
-        if bezier_num > 4:
+        if bezier_num > 3:
             print("Too many Beziers, using suboptimal trajectories.")
             break
 
@@ -350,7 +320,7 @@ def main():
             gbest = pbest[gi].copy()
             gcost = float(pcost[gi])
             history = [gcost]
-            for it in range(N_ITERATIONS):
+            for it in range(N_ITERATIONS * bezier_num):
                 r1 = rng.random(pos.shape)
                 r2 = rng.random(pos.shape)
                 # PSO更新公式，ChatGPT在这里加了clipping的处理
@@ -376,7 +346,6 @@ def main():
                 best_len,
                 best_smooth,
                 best_collision,
-                best_safety,
                 best_curv,
             ) = evaluate(env, start, goal, gbest, gears)
             feasible = (
@@ -389,7 +358,7 @@ def main():
                 f"Number of Bezier curves: {bezier_num}\n"
                 f"Gear {gears}: cost={cost:.3f}, feasible={feasible}\n"
                 f"Cost details: length={best_len:.2f}, smooth={best_smooth:.2f}, "
-                f"collision={best_collision:.2f}, safety_disance={best_safety:.2f}, "
+                f"collision={best_collision:.2f}, "
                 f"curvature_excess={best_curv:.2f}\n"
                 f"Feasibility details: collision avoidance: {best_collision == 0}, "
                 f"steering limit observed: {np.max(np.abs(samples[:, 4])) <= abs(env.delMax) + 1e-5}"
