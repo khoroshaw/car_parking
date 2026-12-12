@@ -1,8 +1,3 @@
-"""
-Two-segment cubic Bezier PSO parking planner.
-Run once to generate pso_bezier_trajectory.npz.
-"""
-
 import importlib.util
 from pathlib import Path
 import numpy as np
@@ -16,7 +11,7 @@ ENV_FILE = next((p for p in ENV_CANDIDATES if p.exists()), ENV_CANDIDATES[0])
 OUTPUT_FILE = Path(__file__).with_name("pso_bezier_trajectory.npz")
 
 ENV_CONFIG = {
-    "parkSize": 15,
+    "parkSize": 25,
     "wheelbase": 2.495,
     "carWidth": 1.970,
     "carHeight": 3.876,
@@ -30,7 +25,7 @@ ENV_CONFIG = {
     "omgMax": np.pi / 6,
     "timestep": 0.1,
 }
-SEED = 529  # 1018, 529
+SEED = 827  # 1018, 127, 612, 613, 817, 827
 N_PARTICLES = 48
 N_ITERATIONS = 50
 N_SAMPLES_PER_SEGMENT = 300
@@ -117,7 +112,7 @@ def sample_curve(control, gear, bezier_num):
     return np.column_stack([xy, theta, curvature, steering, np.full(len(us), gear)])
 
 
-def build_controls(start, goal, params, gears):  # 小改
+def build_controls(start, goal, params, gears):
     # params为PSO的一个粒子选定的一个解
     # start，goal和gears均为已知
     # 某种程度上，gears（两曲线的档位）也可以认为是解的一维
@@ -219,22 +214,26 @@ def evaluate(env, start, goal, params, gears):
     # Remove duplicate join sample.
     # samples：两半拼成一条轨迹，vertical stack，(2 * n, 6)，注意xy是2维
     samples = np.vstack((curve_list[0], *[curve[1:] for curve in curve_list[1:]]))
+
     # collision：与障碍物的碰撞次数
     collision = route_collision(env, samples)
+
     # length：近似轨道的总长度
     length = np.sum(np.linalg.norm(np.diff(samples[:, :2], axis=0), axis=1))
 
     # 以下全和转向角steering相关-----------------------------------------
     # max_steer：最大转向角
     max_steer = np.max(np.abs(samples[:, 4]))
+    # curvature_excess作为cost的一部分，抑制最大转向角，使之不要超过限制范围
+    # 个人认为原因是Bezier曲线很容易出现实际真车做不到的曲率
+    curvature_excess = max(0.0, max_steer - abs(ENV_CONFIG["delMax"]))
+
     # Penalize curvature/steering variation and excessive curvature.
     # dsteer每一个-1维的值均为转向角差分值，近似转向角的梯度
     dsteer = np.diff(samples[:, 4])
     # smooth值是转向角梯度的平方，作为cost的一部分，是在抑制比较大的转向，从而实现平滑的轨迹曲线
     smooth = np.sum(dsteer * dsteer)
-    # curvature_excess作为cost的一部分，抑制最大转向角，使之不要超过限制范围
-    # 个人认为原因是Bezier曲线很容易出现实际真车做不到的曲率
-    curvature_excess = max(0.0, max_steer - abs(ENV_CONFIG["delMax"]))
+
     # Discourage degenerate curves and control handles.
     # 无效轨迹
     if np.min(np.linalg.norm(np.diff(samples[:, :2], axis=0), axis=1)) < 1e-6:
@@ -267,6 +266,7 @@ def main():
     # 初始值和终止值
     start = np.array([*env.carGeoLoc.reshape(2), float(env.theta)])
     goal = np.array([*env.targetLoc.reshape(2), float(env.targetTheta)])
+
     rng = np.random.default_rng(SEED)
     best_overall = None
 

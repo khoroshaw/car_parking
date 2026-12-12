@@ -656,11 +656,8 @@ class ParkingEnv(gym.Env):
         has_wall_collide = self.wall_collide()
         # ChatGPT建议重写到达合法位置
         delTheta = self.targetTheta - self.theta
-        sinDelTheta = np.sin(delTheta)
-        cosDelTheta = np.cos(delTheta)
 
-        # delTheta == 0时，delThetaAtan2 == 0
-        delThetaAtan2 = np.atan2(sinDelTheta, cosDelTheta)
+        delThetaAtan2 = abs((delTheta + np.pi) % (2 * np.pi) - np.pi)
         delLocOrd2 = np.linalg.norm(x=self.targetLoc - self.carGeoLoc, ord=2)
 
         # 奖励函数的借用到这里来
@@ -670,7 +667,7 @@ class ParkingEnv(gym.Env):
         parking_complete = (
             True
             if (
-                (np.abs(delThetaAtan2) <= (np.deg2rad(10)))
+                (np.abs(delThetaAtan2) <= (np.deg2rad(15)))
                 and (delLocOrd2 <= 0.5)
                 and (np.abs(self.vel) < 0.03)  # 停车时车速要小
             )

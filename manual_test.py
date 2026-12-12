@@ -11,7 +11,7 @@ from ParkingEnv import ParkingEnv
 # ============================================================
 
 env = ParkingEnv(
-    parkSize=15,
+    parkSize=25,
     wheelbase=2.495,
     carWidth=1.970,
     carHeight=3.876,
