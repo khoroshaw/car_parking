@@ -8,7 +8,6 @@ ENV_CANDIDATES = [
     Path(__file__).with_name("ParkingEnv.py"),
 ]
 ENV_FILE = next((p for p in ENV_CANDIDATES if p.exists()), ENV_CANDIDATES[0])
-OUTPUT_FILE = Path(__file__).with_name("pso_bezier_trajectory.npz")
 
 ENV_CONFIG = {
     "parkSize": 25,
@@ -25,7 +24,7 @@ ENV_CONFIG = {
     "omgMax": np.pi / 6,
     "timestep": 0.1,
 }
-SEED = 827  # 1018, 127, 612, 613, 817, 827
+SEED = 37  # 1018, 127, 612, 613, 817, 827, 37
 N_PARTICLES = 48
 N_ITERATIONS = 50
 N_SAMPLES_PER_SEGMENT = 300
@@ -387,7 +386,7 @@ def main():
     result = best_overall
     samples = result["samples"]
     np.savez(
-        "./2nd_small_success/pso_bezier_trajectory_" + str(SEED) + ".npz",
+        "./trajectories/pso_bezier_trajectory.npz",
         trajectory=samples,
         beziers=result["beziers"],
         start_pose=start,
@@ -400,7 +399,7 @@ def main():
         env_config=np.array(ENV_CONFIG, dtype=object),
     )
     np.savez(
-        OUTPUT_FILE,
+        "./trajectories/pso_bezier_trajectory_" + str(SEED) + ".npz",
         trajectory=samples,
         beziers=result["beziers"],
         start_pose=start,
@@ -416,7 +415,7 @@ def main():
     print(
         f"Cost: {result['cost']:.3f}; collision/steering feasible: {result['feasible']}"
     )
-    print(f"Saved {len(samples)} trajectory samples to {OUTPUT_FILE}")
+    print(f"Saved {len(samples)} trajectory samples.")
 
     fig, ax = plt.subplots(figsize=(7, 7))
     ax.set_title("Two-segment cubic Bezier PSO plan")

@@ -8,7 +8,7 @@ from matplotlib.patches import Polygon as PlotPolygon
 ENV_DIR = Path(__file__).parent
 CANDIDATES = [ENV_DIR / "ParkingEnv.py"]
 ENV_FILE = next((p for p in CANDIDATES if p.exists()), CANDIDATES[0])
-ROUTE_FILE = ENV_DIR / "pso_bezier_trajectory.npz"
+ROUTE_FILE = ENV_DIR / "trajectories/pso_bezier_trajectory_37.npz"
 ENV_CONFIG = {
     "parkSize": 25,
     "wheelbase": 2.495,
@@ -267,7 +267,7 @@ def run(env):
     # 需要构造vel与xy；del与theta的关系
     for step in range(MAX_STEPS):
         pos = env.carGeoLoc.reshape(2)
-        idx = nearest_index(pos, idx)  # 找最近的轨迹目标点
+        idx = nearest_index(pos, idx)  # 找最近的轨迹目标点，每次往后找，所以idx值不会增
         # Small lookahead in arc length, maintaining monotonic progress.
         # target_s和LOOKAHEAD的存在，是为了观测稍微提前点的目标值
         target_s = ref_s[idx] + LOOKAHEAD
@@ -296,16 +296,21 @@ def run(env):
         d_delta = ref_steering[min(idx + 1, len(ref_s) - 1)] - ref_steering[idx]
         v_max_from_omg = np.abs(env.omgMax * ds / max(np.abs(d_delta), 1e-6))
 
-        if change_idx is not None and idx < change_idx:
+        # print(idx, change_idx)
+        if change_idx is not None and idx + 3 < change_idx:
             # 距换挡时刻的轨迹弧长偏移量
             cusp_dist = ref_s[change_idx] - ref_s[idx]
-            # 如果接近换挡点且速度较大，则强制停车
-            if cusp_dist < 0.1 and abs(env.vel) > GEAR_STOP_SPEED:
-                desired_speed = 0.0
-            else:  # gear是target_idx的档位，已经是用未来值做目标值
-                desired_speed = gear * min(
-                    min(CRUISE_SPEED, max(0.06, 0.65 * cusp_dist)), v_max_from_omg
-                )
+            # gear是target_idx的档位，已经是用未来值做目标值
+            desired_speed = gear * min(
+                min(CRUISE_SPEED, max(0.06, 0.65 * cusp_dist)), v_max_from_omg
+            )
+            if cusp_dist < 0.8:
+                # 此时的目标位置target_idx应切换成change_idx，
+                # 顺利完成交接后再执行之前的target_idx
+                target_idx = change_idx
+                gear = ref_gear[change_idx - 1]
+                desired_speed = GEAR_STOP_SPEED
+
         else:  # 未来不存在换挡
             remaining = ref_s[-1] - ref_s[idx]  # 剩余轨迹弧长作为偏移量
             desired_speed = gear * min(
@@ -407,7 +412,7 @@ def run(env):
     )
 
 
-def animate(env, poses, vhist, dhist, idxhist, tidxhist, result):
+def animate(env, poses, vhist, dhist, idxhist, tidxhist, dspeedhist, result):
     fig, ax = plt.subplots(figsize=(7, 7))
     ax.set(
         xlim=(0, env.parkSize),
@@ -469,6 +474,7 @@ def animate(env, poses, vhist, dhist, idxhist, tidxhist, result):
             f"Step: {i}/{len(poses)-1}\nReference index: {j}\n"
             f"Position: ({x:.2f}, {y:.2f})\nHeading: {np.rad2deg(th):.1f} deg\n"
             f"Velocity: {vhist[i]:.2f} m/s\nSteering: {np.rad2deg(dhist[i]):.1f} deg\n"
+            f"Desired Speed: {dspeedhist[i, 0]:.2f} m/s\n"
             f"Ref Steering: {np.rad2deg(ref_steering[idxhist[i]]):.1f} deg\n"
             f"Cross-track distance: {err:.3f} m\nResult: {result}"
         )
@@ -505,7 +511,7 @@ if __name__ == "__main__":
     print(
         "Final heading error (deg):", abs(np.rad2deg(wrap(env.targetTheta - env.theta)))
     )
-    ani = animate(env, poses, vhist, dhist, idxhist, tidxhist, result)
+    ani = animate(env, poses, vhist, dhist, idxhist, tidxhist, dspeedhist, result)
 
     # # static_results
     # t = np.arange(len(poses)) * env.timestep
