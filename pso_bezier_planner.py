@@ -24,11 +24,12 @@ ENV_CONFIG = {
     "omgMax": np.pi / 6,
     "timestep": 0.1,
 }
-SEED = 37  # 1018, 127, 612, 613, 817, 827, 37
+# Succeed: 1018, 612, 613, 817, 827, 694, 486, 700, 176, 573, 731, 590, 469, 653
+# Failed: 127, 37, 519, 789, 142, 445
+SEED = 445
 N_PARTICLES = 48
 N_ITERATIONS = 50
 N_SAMPLES_PER_SEGMENT = 300
-large_omg_cmdTANCE = 0.1
 RNG = np.random.default_rng(SEED)
 
 
@@ -282,14 +283,14 @@ def main():
         # 拼接点坐标及朝向角
         # 第一条Bezier的上下界
         lower_list = [0.08, 0.08]
-        upper_list = [1.6, 1.6]
+        upper_list = [6.0, 6.0]
         for i in range(bezier_num - 1):
             lower_list.extend([0.15, 0.15, -np.pi])
             upper_list.extend([env.parkSize - 0.15, env.parkSize - 0.15, np.pi])
         # 每条Bezier曲线需要的另外两个点的l的范围
         for i in range(bezier_num - 1):
             lower_list.extend([0.08, 0.08])
-            upper_list.extend([1.6, 1.6])
+            upper_list.extend([6.0, 6.0])
 
         # Bounds around the parking lot. Handle lengths are constrained positive.
         # jx, jy, join_angle, l0, l1, l2, l3，均与Bezier曲线的轨迹有关
@@ -415,7 +416,7 @@ def main():
     print(
         f"Cost: {result['cost']:.3f}; collision/steering feasible: {result['feasible']}"
     )
-    print(f"Saved {len(samples)} trajectory samples.")
+    print(f"Saved {len(samples)} trajectory samples")
 
     fig, ax = plt.subplots(figsize=(7, 7))
     ax.set_title("Two-segment cubic Bezier PSO plan")

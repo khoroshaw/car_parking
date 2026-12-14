@@ -8,7 +8,9 @@ from matplotlib.patches import Polygon as PlotPolygon
 ENV_DIR = Path(__file__).parent
 CANDIDATES = [ENV_DIR / "ParkingEnv.py"]
 ENV_FILE = next((p for p in CANDIDATES if p.exists()), CANDIDATES[0])
-ROUTE_FILE = ENV_DIR / "trajectories/pso_bezier_trajectory_37.npz"
+# Succeed: 1018, 612, 613, 817, 827, 694, 486, 700, 176, 573, 731, 590, 469, 653
+# Failed: 127, 37, 519, 789, 142, 445
+ROUTE_FILE = ENV_DIR / "trajectories/pso_bezier_trajectory.npz"
 ENV_CONFIG = {
     "parkSize": 25,
     "wheelbase": 2.495,
@@ -32,9 +34,9 @@ KP_STEER, KI_STEER, KD_STEER = 5.0, 0.0, 0.10
 # Path tracking guidance
 K_HEADING = 6.0
 K_CROSS_TRACK = 1.4
-CRUISE_SPEED = 0.25
+CRUISE_SPEED = 0.45
 LOOKAHEAD = 1.30  # 前瞻控制
-GEAR_STOP_SPEED = 0.035  # 换挡停车速度阈值，换挡时大于其值必停车
+
 
 R_SPEED, N_SPEED = 0.5, 0.5
 R_DELTA, N_DELTA = 0.5, 0.5
@@ -217,7 +219,7 @@ def nearest_index(position, last_index):
     # Restrict search to forward indices to prevent jumping backwards along path.
     # 找上次点附近未来时间步中，离当前车的位置最近的点的idx作为新的目标值的索引
     # 毕竟车子不一定严格地按照Bezier曲线开
-    end = min(last_index + 50, len(ref_s) - 1)
+    end = min(last_index + 20, len(ref_s) - 1)
     candidates = ref_xy[last_index:end]
     return last_index + int(np.argmin(np.sum((candidates - position) ** 2, axis=1)))
 
@@ -234,6 +236,7 @@ def run(env):
     atp_delta = ATP(env.timestep, R_DELTA, N_DELTA)
     atp_pid = ATPDualLoopPID(env)
     idx = 0
+    changeCnt = 0
 
     # 通过acc和omg，控制vel和deltta
     # 最开始的env.deltta为什么不能是一个最大值？为什么一定要从0开始？
@@ -259,6 +262,7 @@ def run(env):
     gear_change_indices_array = (
         np.array(gear_change_indices) + 1 if len(gear_change_indices) else None
     )
+    change_idx_list = []
 
     # 开始控制
     # 我能直接改变的是acc和omg
@@ -267,7 +271,7 @@ def run(env):
     # 需要构造vel与xy；del与theta的关系
     for step in range(MAX_STEPS):
         pos = env.carGeoLoc.reshape(2)
-        idx = nearest_index(pos, idx)  # 找最近的轨迹目标点，每次往后找，所以idx值不会增
+        idx = nearest_index(pos, idx)  # 找最近的轨迹目标点，每次往后找，所以idx值不会降
         # Small lookahead in arc length, maintaining monotonic progress.
         # target_s和LOOKAHEAD的存在，是为了观测稍微提前点的目标值
         target_s = ref_s[idx] + LOOKAHEAD
@@ -288,34 +292,30 @@ def run(env):
             )
         else:
             change_idx = None
+        change_idx_list.append(change_idx)
+        if change_idx != change_idx_list[-1]:
+            changeCnt = 0
 
-        # 利用omgMax定义一个速度上限
-        # 速度太大，导致方向打不过来
-        # omega = d_delta / dt = d_delta / ds * v，因此可以设置一个约束
-        ds = ref_s[min(idx + 1, len(ref_s) - 1)] - ref_s[idx]
-        d_delta = ref_steering[min(idx + 1, len(ref_s) - 1)] - ref_steering[idx]
-        v_max_from_omg = np.abs(env.omgMax * ds / max(np.abs(d_delta), 1e-6))
-
-        # print(idx, change_idx)
-        if change_idx is not None and idx + 3 < change_idx:
+        if change_idx is not None:  # 未来存在换挡
             # 距换挡时刻的轨迹弧长偏移量
             cusp_dist = ref_s[change_idx] - ref_s[idx]
             # gear是target_idx的档位，已经是用未来值做目标值
-            desired_speed = gear * min(
-                min(CRUISE_SPEED, max(0.06, 0.65 * cusp_dist)), v_max_from_omg
-            )
-            if cusp_dist < 0.8:
-                # 此时的目标位置target_idx应切换成change_idx，
-                # 顺利完成交接后再执行之前的target_idx
-                target_idx = change_idx
-                gear = ref_gear[change_idx - 1]
-                desired_speed = GEAR_STOP_SPEED
+            gear = ref_gear[change_idx - 1]
+            desired_speed = gear * min(CRUISE_SPEED, max(0.06, 0.65 * cusp_dist))
+
+            if idx < change_idx and idx + 10 > change_idx:
+                # PID面对大转向跟踪能力不好
+                # 换挡会导致尖锐的转向
+                # 从而导致idx停滞在换挡前的一个idx值
+                # 不妨利用这个特性实现倒角
+                changeCnt += 1
+                if changeCnt > 20:
+                    idx = change_idx
+                desired_speed = gear * CRUISE_SPEED
 
         else:  # 未来不存在换挡
             remaining = ref_s[-1] - ref_s[idx]  # 剩余轨迹弧长作为偏移量
-            desired_speed = gear * min(
-                min(CRUISE_SPEED, max(0.025, 0.8 * remaining)), v_max_from_omg
-            )
+            desired_speed = gear * min(CRUISE_SPEED, max(0.025, 0.8 * remaining))
 
         # Stop and settle at the final target.
         # 快到的时候直接设置为停车
