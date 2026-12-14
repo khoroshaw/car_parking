@@ -1,0 +1,4 @@
+PID result: Collision with parked car
+Steps: 483
+Final position error: 3.056329284200188
+Final heading error (deg): 32.576207172910216

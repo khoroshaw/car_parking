@@ -309,7 +309,7 @@ def run(env):
                 # 从而导致idx停滞在换挡前的一个idx值
                 # 不妨利用这个特性实现倒角
                 changeCnt += 1
-                if changeCnt > 20:
+                if changeCnt > 20:  # 30 for seed 37
                     idx = change_idx
                 desired_speed = gear * CRUISE_SPEED
 
@@ -513,68 +513,68 @@ if __name__ == "__main__":
     )
     ani = animate(env, poses, vhist, dhist, idxhist, tidxhist, dspeedhist, result)
 
-    # # static_results
-    # t = np.arange(len(poses)) * env.timestep
-    # fig, (signal_vel, signal_acc) = plt.subplots(2, 1, figsize=(13, 12))
+    # static_results
+    t = np.arange(len(poses)) * env.timestep
+    fig, (signal_vel, signal_acc) = plt.subplots(2, 1, figsize=(13, 12))
 
-    # signal_vel.plot(t, vhist, label="Velocity (m/s)")
-    # signal_vel.plot(t, dspeedhist[:, 0], label="Desired velocity (m/s)")
+    signal_vel.plot(t, vhist, label="Velocity (m/s)")
+    signal_vel.plot(t, dspeedhist[:, 0], label="Desired velocity (m/s)")
     # signal_vel.plot(t, dspeedhist[:, 1], label="Desired TD velocity (m/s)")
-    # signal_vel.set(title="Car velocity", xlabel="Time (s)")
-    # signal_vel.grid(True, alpha=0.3)
-    # signal_vel.legend()
+    signal_vel.set(title="Car velocity", xlabel="Time (s)")
+    signal_vel.grid(True, alpha=0.3)
+    signal_vel.legend()
 
-    # signal_acc.plot(t, ahist, label="Acceleration (m/s^2)")
-    # signal_acc.set(title="Car acceleration", xlabel="Time (s)")
-    # signal_acc.grid(True, alpha=0.3)
-    # signal_acc.legend()
+    signal_acc.plot(t, ahist, label="Acceleration (m/s^2)")
+    signal_acc.set(title="Car acceleration", xlabel="Time (s)")
+    signal_acc.grid(True, alpha=0.3)
+    signal_acc.legend()
 
-    # plt.show()
+    plt.show()
 
-    # fig, (signal_del, signal_omg) = plt.subplots(2, 1, figsize=(13, 12))
+    fig, (signal_del, signal_omg) = plt.subplots(2, 1, figsize=(13, 12))
 
-    # signal_del.plot(t, np.rad2deg(dhist), label="Steering angle (deg)")
+    signal_del.plot(t, np.rad2deg(dhist), label="Steering angle (deg)")
+    signal_del.plot(
+        t, np.rad2deg(ddeltahist[:, 0]), label="Desired steering angle (deg)"
+    )
     # signal_del.plot(
-    #     t, np.rad2deg(ddeltahist[:, 0]), label="Desired steering angle (deg)"
+    #    t, np.rad2deg(ddeltahist[:, 1]), label="Desired TD steering angle (deg)"
     # )
-    # signal_del.plot(
-    #     t, np.rad2deg(ddeltahist[:, 1]), label="Desired TD steering angle (deg)"
-    # )
-    # signal_del.set(title="Car steering angle", xlabel="Time (s)")
-    # signal_del.grid(True, alpha=0.3)
-    # signal_del.legend()
+    signal_del.set(title="Car steering angle", xlabel="Time (s)")
+    signal_del.grid(True, alpha=0.3)
+    signal_del.legend()
 
-    # signal_omg.plot(t, np.rad2deg(ohist), label="Steering angle rate (deg/s)")
-    # signal_omg.set(title="Car steering angle rate", xlabel="Time (s)")
-    # signal_omg.grid(True, alpha=0.3)
-    # signal_omg.legend()
+    signal_omg.plot(t, np.rad2deg(ohist), label="Steering angle rate (deg/s)")
+    signal_omg.set(title="Car steering angle rate", xlabel="Time (s)")
+    signal_omg.grid(True, alpha=0.3)
+    signal_omg.legend()
 
-    # plt.show()
+    plt.show()
 
-    # fig, (signal_x, signal_y, signal_theta) = plt.subplots(1, 3, figsize=(19.5, 6))
+    fig, (signal_x, signal_y, signal_theta) = plt.subplots(1, 3, figsize=(19.5, 6))
 
-    # signal_x.plot(t, poses[:, 0], label="Car x position (m)")
-    # signal_x.plot(t, [ref_xy[i, 0] for i in idxhist], label="Target car x position (m)")
-    # signal_x.set(title="Car Position Y", xlabel="Time (s)")
-    # signal_x.grid(True, alpha=0.3)
-    # signal_x.legend()
+    signal_x.plot(t, poses[:, 0], label="Car x position (m)")
+    signal_x.plot(t, [ref_xy[i, 0] for i in idxhist], label="Target car x position (m)")
+    signal_x.set(title="Car position X", xlabel="Time (s)")
+    signal_x.grid(True, alpha=0.3)
+    signal_x.legend()
 
-    # signal_y.plot(t, poses[:, 1], label="Car y position (m)")
-    # signal_y.plot(t, [ref_xy[i, 1] for i in idxhist], label="Target car y position (m)")
-    # signal_y.set(title="Car Position Y", xlabel="Time (s)")
-    # signal_y.grid(True, alpha=0.3)
-    # signal_y.legend()
+    signal_y.plot(t, poses[:, 1], label="Car y position (m)")
+    signal_y.plot(t, [ref_xy[i, 1] for i in idxhist], label="Target car y position (m)")
+    signal_y.set(title="Car position Y", xlabel="Time (s)")
+    signal_y.grid(True, alpha=0.3)
+    signal_y.legend()
 
-    # signal_theta.plot(t, np.rad2deg(poses[:, 2]), label="Car yaw angle (deg)")
-    # signal_theta.plot(
-    #     t,
-    #     [np.rad2deg(ref_theta[i]) for i in idxhist],
-    #     label="Target car yaw angle (deg)",
-    # )
-    # signal_theta.set(title="Controller signals", xlabel="Time (s)")
-    # signal_theta.grid(True, alpha=0.3)
-    # signal_theta.legend()
+    signal_theta.plot(t, np.rad2deg(poses[:, 2]), label="Car yaw angle (deg)")
+    signal_theta.plot(
+        t,
+        [np.rad2deg(ref_theta[i]) for i in idxhist],
+        label="Target car yaw angle (deg)",
+    )
+    signal_theta.set(title="Car heading angle", xlabel="Time (s)")
+    signal_theta.grid(True, alpha=0.3)
+    signal_theta.legend()
 
-    # plt.show()
+    plt.show()
 
     env.close()
